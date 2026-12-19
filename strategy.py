@@ -142,19 +142,31 @@ def evaluate_and_execute(
     if execute and days_elapsed > 0:
         state.days_since_ath += days_elapsed
 
-    # 2. Stalled / High ATH age rotation check
+    # 2. Check +100% gain top-up on every valid bar before early returns
+    topup_tag = ""
+    pre_val = state.current_value(close_price)
+    if (
+        state.purchased_amount > 0
+        and not state.doubled_triggered
+        and pre_val >= 2.0 * state.purchased_amount
+    ):
+        if execute:
+            state.apply_100pct_gain_topup()
+        topup_tag = " +100% top-up"
+
+    # 3. Stalled / High ATH age rotation check
     if state.already_bought and state.days_since_ath > max_days_since_ath and close_price < state.ath:
         return DecisionAction(
             state.symbol,
             "ROTATE_OUT",
-            reason=f"Stalled >{max_days_since_ath}d",
+            reason=f"Stalled >{max_days_since_ath}d{topup_tag}",
         )
 
     drawdown = state.drawdown_from_ath(low_ref)
     if drawdown > -0.10:
-        return DecisionAction(state.symbol, "WAIT", reason="Above -10% DD")
+        return DecisionAction(state.symbol, "WAIT", reason=f"Above -10% DD{topup_tag}")
 
-    # 3. Cumulative unfilled rungs <= drawdown
+    # 4. Cumulative unfilled rungs <= drawdown
     pending_tranches = state.unfilled_reached_levels(drawdown)
     if not pending_tranches:
         deepest = min(lvl for lvl, _ in LADDER_TRANCHES if drawdown <= lvl)
@@ -162,7 +174,7 @@ def evaluate_and_execute(
             state.symbol,
             "WAIT",
             levels=[deepest],
-            reason="Filled",
+            reason=f"Filled{topup_tag}",
         )
 
     if state.available_balance <= EPS:
@@ -170,22 +182,8 @@ def evaluate_and_execute(
             state.symbol,
             "WAIT",
             levels=[lvl for lvl, _ in pending_tranches],
-            reason="No balance",
+            reason=f"No balance{topup_tag}",
         )
-
-    # 4. Pre-BUY +100% gain check on existing position before sizing/executing
-    topup_tag = ""
-    pre_buy_val = state.current_value(close_price)
-    should_topup = (
-        state.purchased_amount > 0
-        and not state.doubled_triggered
-        and pre_buy_val >= 2.0 * state.purchased_amount
-    )
-
-    if should_topup:
-        if execute:
-            state.apply_100pct_gain_topup()
-        topup_tag = " +100% top-up"
 
     total_pct = sum(pct for _, pct in pending_tranches)
     raw_buy_amount = state.cycle_base_allocation * total_pct
@@ -417,74 +415,4 @@ if __name__ == "__main__":
         symbol=raw_symbol,
         original_balance=args.balance,
         cycle_base_allocation=args.balance,
-        available_balance=args.balance,
-        ath=initial_ath,
-        days_since_ath=0,
-        rebase_mode="remaining",
-    )
-
-    records: List[
-        Tuple[str, float, float, str, float, float, float, float, float, float, float, float, str]
-    ] = []
-    prev_dt: datetime = backtest_rows[0][0]
-
-    for idx, (dt, hi, lo, cl) in enumerate(backtest_rows):
-        days_elapsed = 0 if idx == 0 else max(1, (dt - prev_dt).days)
-        prev_dt = dt
-
-        res = evaluate_and_execute(
-            stock,
-            close_price=cl,
-            high_price=hi,
-            low_price=lo,
-            price_mode=args.price_mode,
-            max_days_since_ath=args.max_days,
-            days_elapsed=days_elapsed,
-        )
-        if not args.all_rows and res.action != "BUY":
-            continue
-
-        records.append(
-            (
-                dt.strftime("%d%m%Y"),
-                cl,
-                stock.ath,
-                res.action,
-                res.shares_bought,
-                res.amount,
-                stock.original_balance,
-                stock.purchased_amount,
-                stock.available_balance,
-                stock.current_value(cl),
-                stock.unrealized_pnl(cl),
-                stock.unrealized_pnl_pct(cl),
-                res.reason,
-            )
-        )
-
-    # Append final row showing today's (latest available close) value
-    latest_dt, _latest_hi, _latest_lo, latest_cl = backtest_rows[-1]
-    records.append(
-        (
-            latest_dt.strftime("%d%m%Y"),
-            latest_cl,
-            stock.ath,
-            "TODAY",
-            0.0,
-            0.0,
-            stock.original_balance,
-            stock.purchased_amount,
-            stock.available_balance,
-            stock.current_value(latest_cl),
-            stock.unrealized_pnl(latest_cl),
-            stock.unrealized_pnl_pct(latest_cl),
-            "Today's value",
-        )
-    )
-
-    adj_label = "unadjusted" if args.raw_prices else "auto_adjust"
-    print(
-        f"Symbol: {raw_symbol} ({yahoo_symbol}) | Mode: {args.price_mode} ({adj_label}) | "
-        f"Start: {args.start_date:%d%m%Y} | Seed ATH: {initial_ath:,.2f}"
-    )
-    print(format_log_table(records))
+        available_balance=args.balance
