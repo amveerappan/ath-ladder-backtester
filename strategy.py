@@ -415,4 +415,74 @@ if __name__ == "__main__":
         symbol=raw_symbol,
         original_balance=args.balance,
         cycle_base_allocation=args.balance,
-        available_balance=args.balance
+        available_balance=args.balance,
+        ath=initial_ath,
+        days_since_ath=0,
+        rebase_mode="remaining",
+    )
+
+    records: List[
+        Tuple[str, float, float, str, float, float, float, float, float, float, float, float, str]
+    ] = []
+    prev_dt: datetime = backtest_rows[0][0]
+
+    for idx, (dt, hi, lo, cl) in enumerate(backtest_rows):
+        days_elapsed = 0 if idx == 0 else max(1, (dt - prev_dt).days)
+        prev_dt = dt
+
+        res = evaluate_and_execute(
+            stock,
+            close_price=cl,
+            high_price=hi,
+            low_price=lo,
+            price_mode=args.price_mode,
+            max_days_since_ath=args.max_days,
+            days_elapsed=days_elapsed,
+        )
+        if not args.all_rows and res.action != "BUY":
+            continue
+
+        records.append(
+            (
+                dt.strftime("%d%m%Y"),
+                cl,
+                stock.ath,
+                res.action,
+                res.shares_bought,
+                res.amount,
+                stock.original_balance,
+                stock.purchased_amount,
+                stock.available_balance,
+                stock.current_value(cl),
+                stock.unrealized_pnl(cl),
+                stock.unrealized_pnl_pct(cl),
+                res.reason,
+            )
+        )
+
+    # Append final row showing today's (latest available close) value
+    latest_dt, _latest_hi, _latest_lo, latest_cl = backtest_rows[-1]
+    records.append(
+        (
+            latest_dt.strftime("%d%m%Y"),
+            latest_cl,
+            stock.ath,
+            "TODAY",
+            0.0,
+            0.0,
+            stock.original_balance,
+            stock.purchased_amount,
+            stock.available_balance,
+            stock.current_value(latest_cl),
+            stock.unrealized_pnl(latest_cl),
+            stock.unrealized_pnl_pct(latest_cl),
+            "Today's value",
+        )
+    )
+
+    adj_label = "unadjusted" if args.raw_prices else "auto_adjust"
+    print(
+        f"Symbol: {raw_symbol} ({yahoo_symbol}) | Mode: {args.price_mode} ({adj_label}) | "
+        f"Start: {args.start_date:%d%m%Y} | Seed ATH: {initial_ath:,.2f}"
+    )
+    print(format_log_table(records))
