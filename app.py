@@ -9,7 +9,7 @@ import pandas as pd
 import streamlit as st
 from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
 
-from ladder.backtest import Summary, run_backtest
+from ladder.backtest import Summary, run_portfolio
 from ladder.charts import investment_figure, pie_figure, price_figure
 from ladder.config import EPS, Config
 from ladder.data import fetch_bars
@@ -49,6 +49,10 @@ with st.form("backtest_form"):
         a1, a2 = st.columns(2)
         balance = a1.number_input("Initial Balance (per stock)", min_value=1000.0, value=100_000.0, step=5000.0)
         max_days = a2.number_input("Max Days below ATH", min_value=1, value=100, step=5)
+        monthly_limit = st.number_input(
+            "Max investment per month (all stocks together)", min_value=0.0, value=None, step=100_000.0,
+            placeholder="Default: 100 × base amount",
+            help="Buys are made in order of fewest days since ATH until this monthly total is reached.")
         show_all = st.checkbox("Show all rows (not just buys)", value=False)
         show_charts = st.checkbox("Show charts", value=True)
     run_btn = st.form_submit_button("Run Backtest", type="primary")
@@ -61,20 +65,14 @@ def cached_bars(symbol: str, start_iso: str, lookback_days: int, auto_adjust: bo
     return fetch_bars(symbol, datetime.fromisoformat(start_iso) if start_iso else datetime.min, cfg)
 
 
-def backtest_one(symbol: str, start: datetime, end: datetime, bal: float, cfg: Config):
-    key_start = start.isoformat() if cfg.lookback_days > 0 else ""    # full history doesn't depend on start
-    yahoo_symbol, bars = cached_bars(symbol, key_start, cfg.lookback_days, cfg.auto_adjust)
-    return run_backtest(symbol, yahoo_symbol, bars, start, end, bal, cfg)
-
-
 def fmt_xirr(v: float | None) -> str:
     return "n/a" if v is None else f"{v:+.1f}%"
 
 
 # ------------------------------------------------------------------ run
 def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
-            show_all: bool, show_charts: bool) -> dict:
-    """Validate inputs, run the backtests, and return everything needed to render."""
+            monthly_limit: float | None, show_all: bool, show_charts: bool) -> dict:
+    """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
     if not raw:
         st.error("Please enter a ticker (e.g. NSE:APOLLO) or ALL.")
         st.stop()
@@ -96,39 +94,35 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
             st.error(f"`{STOCKS_FILE.name}` is empty. Add one ticker per line.")
             st.stop()
 
-    all_rows: list[dict] = []
-    summaries: list[Summary] = []
-    errors: list[str] = []
     ctx = get_script_run_ctx()
+    key_start = start.isoformat() if cfg.lookback_days > 0 else ""    # full history doesn't depend on start
 
-    def work(sym: str):
-        add_script_run_ctx(threading.current_thread(), ctx)      # lets cached calls run in worker threads
-        return backtest_one(sym, start, end, balance, cfg)
+    def fetch(sym: str):
+        add_script_run_ctx(threading.current_thread(), ctx)          # lets cached calls run in worker threads
+        return cached_bars(sym, key_start, cfg.lookback_days, cfg.auto_adjust)
 
-    progress = st.progress(0.0, text="Starting...")
-    results: dict = {}
+    errors: list[str] = []
+    data: dict = {}
+    progress = st.progress(0.0, text="Downloading prices...")
     with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = {pool.submit(work, s): s for s in symbols}
+        futures = {pool.submit(fetch, s): s for s in symbols}
         for done, fut in enumerate(as_completed(futures), 1):
             sym = futures[fut]
             progress.progress(done / len(symbols), text=f"{sym} ({done}/{len(symbols)})")
             try:
-                results[sym] = fut.result()
+                data[sym] = fut.result()
             except Exception as exc:
                 errors.append(f"{sym}: {exc}")
     progress.empty()
-    for sym in symbols:                                          # keep the file's order
-        if sym in results:
-            rows, summ = results[sym]
-            all_rows += rows
-            summaries.append(summ)
 
+    all_rows, summaries, run_errors, info = run_portfolio(data, symbols, start, end, balance, cfg, monthly_limit)
+    errors += run_errors
     if not summaries:
         st.error("No stocks succeeded. " + " | ".join(errors))
         st.stop()
 
     return dict(raw=raw, symbols=symbols, start=start, summaries=summaries, all_rows=all_rows,
-                errors=errors, show_all=show_all, show_charts=show_charts)
+                errors=errors, show_all=show_all, show_charts=show_charts, portfolio=info)
 
 
 # --------------------------------------------------------------- render
@@ -164,8 +158,10 @@ def draw_stock(s: Summary, rows: list[dict], side_by_side: bool = False):
         draw_line()
 
 
-def draw_investments(all_rows: list[dict], symbols: list[str], single: bool):
+def draw_investments(all_rows: list[dict], symbols: list[str], single: bool, info: dict):
     """Day-wise / month-wise investment bars: one stock's detail, or the sum across all stocks."""
+    st.caption(f"Monthly investment limit (all stocks together): **{inr(info['limit'], 0)}** | "
+               f"Buys held back by the limit: **{info['held_back']}**")
     c1, c2 = st.columns(2)
     freq = c1.selectbox("Group by", ["Day", "Month"], index=1, key="inv_freq")
     if single:
@@ -237,13 +233,13 @@ def render(res: dict):
             else:
                 show_table(trades, TRADE_FORMATS, TRADE_COLORED, "trades_single", sort_col="Date")
         with tab_inv:
-            draw_investments(all_rows, symbols, single=True)
+            draw_investments(all_rows, symbols, single=True, info=res['portfolio'])
         return
 
     tab_sum, tab_trades, tab_charts, tab_inv = st.tabs(
         ["Per-stock summary", "Trades", "Charts", "Investments"])
     with tab_inv:
-        draw_investments(all_rows, symbols, single=False)
+        draw_investments(all_rows, symbols, single=False, info=res['portfolio'])
     with tab_sum:
         banner("Per-stock summary")
         show_table(summary_frame(ranked), SUMMARY_FORMATS, SUMMARY_COLORED, "summary",
@@ -280,7 +276,7 @@ if run_btn:
     st.session_state.pop("result", None)          # a failed run must not leave the old result on screen
     st.session_state["result"] = run_all(
         symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
-        bool(show_all), bool(show_charts),
+        float(monthly_limit) if monthly_limit else None, bool(show_all), bool(show_charts),
     )
 if "result" in st.session_state:
     render(st.session_state["result"])
