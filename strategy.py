@@ -35,6 +35,7 @@ class StockState:
         default_factory=lambda: {lvl: False for lvl, _ in LADDER_TRANCHES}
     )
     doubled_triggered: bool = False
+    topup_done_in_ath_cycle: bool = False
     rebase_mode: str = "remaining"   # "remaining" (default) or "original"
 
     @property
@@ -66,11 +67,11 @@ class StockState:
         ]
 
     def reset_for_new_ath(self, new_ath: float) -> None:
-        """On a new ATH: reset days/levels/cycle-double flag and rebase cycle allocation."""
+        """On a new ATH: reset days/levels/cycle-topup flag and rebase cycle allocation."""
         self.ath = new_ath
         self.days_since_ath = 0
-        self.doubled_triggered = False
         self.filled_levels = {lvl: False for lvl, _ in LADDER_TRANCHES}
+        self.topup_done_in_ath_cycle = False
         remaining = max(0.0, self.original_balance - self.purchased_amount)
         self.available_balance = 0.0 if remaining < EPS else remaining
         if self.rebase_mode == "original":
@@ -85,6 +86,7 @@ class StockState:
         self.available_balance = 0.0 if remaining < EPS else remaining
         self.cycle_base_allocation = self.original_balance
         self.doubled_triggered = True
+        self.topup_done_in_ath_cycle = True
 
 
 @dataclass
@@ -128,7 +130,7 @@ def evaluate_and_execute(
     ath_ref = high_price if (price_mode == "intraday" and high_price and high_price > 0) else close_price
     low_ref = low_price if (price_mode == "intraday" and low_price and low_price > 0) else close_price
 
-    # 1. New ATH -> rebase cycle_base_allocation & reset ladder (no top-up here)
+    # 1. New ATH -> rebase cycle_base_allocation & reset ladder (and allow 1 top-up in new cycle)
     if ath_ref > state.ath:
         if execute:
             state.reset_for_new_ath(ath_ref)
@@ -142,12 +144,12 @@ def evaluate_and_execute(
     if execute and days_elapsed > 0:
         state.days_since_ath += days_elapsed
 
-    # 2. Check +100% gain top-up on every valid bar before early returns
+    # 2. At most one +100% gain top-up per ATH cycle before early returns
     topup_tag = ""
     pre_val = state.current_value(close_price)
     if (
         state.purchased_amount > 0
-        and not state.doubled_triggered
+        and not state.topup_done_in_ath_cycle
         and pre_val >= 2.0 * state.purchased_amount
     ):
         if execute:
