@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from ladder.backtest import Summary, run_backtest
+from ladder.charts import pie_figure, price_figure
 from ladder.config import EPS, Config
 from ladder.data import fetch_bars
 from ladder.symbols import load_symbols
@@ -31,6 +32,7 @@ with st.form("backtest_form"):
         balance = a1.number_input("Initial Balance (per stock)", min_value=1000.0, value=100_000.0, step=5000.0)
         max_days = a2.number_input("Max Days below ATH", min_value=1, value=100, step=5)
         show_all = st.checkbox("Show all rows (not just buys)", value=False)
+        show_charts = st.checkbox("Show charts", value=True)
     run_btn = st.form_submit_button("Run Backtest", type="primary")
 
 
@@ -86,6 +88,29 @@ def show_table(df: pd.DataFrame, with_stock: bool = False):
 
 def trade_table(rows: list[dict], everything: bool) -> pd.DataFrame:
     return pd.DataFrame(rows if everything else [r for r in rows if r["Action"] == "BUY"])
+
+
+def draw_stock(s: Summary, rows: list[dict], side_by_side: bool = False):
+    pie, line = pie_figure(s), price_figure(s.symbol, rows)
+
+    def draw_pie():
+        if pie:
+            st.plotly_chart(pie, use_container_width=True, key=f"pie_{s.symbol}")
+        else:
+            st.info(f"{s.symbol}: no buys in this period.")
+
+    def draw_line():
+        st.plotly_chart(line, use_container_width=True, key=f"px_{s.symbol}")
+
+    if side_by_side:
+        left, right = st.columns([1, 2])
+        with left:
+            draw_pie()
+        with right:
+            draw_line()
+    else:
+        draw_pie()
+        draw_line()
 
 
 if run_btn:
@@ -146,13 +171,21 @@ if run_btn:
                 + ", ".join(f"{s.symbol} ({s.first_bar:%d-%m-%Y})" for s in late))
 
     trades_df = trade_table(all_rows, show_all)
+    rows_by_symbol: dict[str, list[dict]] = {}
+    for r in all_rows:
+        rows_by_symbol.setdefault(r["Stock"], []).append(r)
+    ranked = sorted(summaries, key=lambda x: x.pnl_pct, reverse=True)
+
     if len(symbols) == 1:
+        s = summaries[0]
+        if show_charts:
+            draw_stock(s, rows_by_symbol[s.symbol], side_by_side=True)
         show_table(trades_df)
     else:
-        tab_sum, tab_trades = st.tabs(["Per-stock summary", "Trades"])
+        tab_sum, tab_trades, tab_charts = st.tabs(["Per-stock summary", "Trades", "Charts"])
         with tab_sum:
             cols = ["symbol", "last_close", "ath", "trades", "shares", "invested", "value", "pnl", "pnl_pct"]
-            sdf = pd.DataFrame(asdict(s) for s in summaries)[cols].sort_values("pnl_pct", ascending=False)
+            sdf = pd.DataFrame(asdict(x) for x in ranked)[cols]
             one = lambda label: st.column_config.NumberColumn(label, format="%.1f")
             zero = lambda label: st.column_config.NumberColumn(label, format="%.0f")
             st.dataframe(
@@ -173,3 +206,12 @@ if run_btn:
             )
         with tab_trades:
             show_table(trades_df, with_stock=True)
+        with tab_charts:
+            if not show_charts:
+                st.info("Tick 'Show charts' under Advanced Settings and run again.")
+            else:
+                for i in range(0, len(ranked), 2):          # two stocks per row
+                    for col, s in zip(st.columns(2), ranked[i:i + 2]):
+                        with col:
+                            st.markdown(f"#### {s.symbol}")
+                            draw_stock(s, rows_by_symbol[s.symbol])
