@@ -52,6 +52,13 @@ DATE_FORMAT = JsCode("""function(p) {
 }""") if AgGrid else None
 
 
+DMY_COMPARE = JsCode("""function(a, b) {
+    function key(s) { var p = String(s).split('-'); return p.length === 3 ? p[2] + p[1] + p[0] : String(s); }
+    var x = key(a), y = key(b);
+    return x < y ? -1 : (x > y ? 1 : 0);
+}""") if AgGrid else None
+
+
 def _number_formatter(decimals: int, signed: bool, percent: bool):
     return JsCode(f"""function(p) {{
         if (p.value === null || p.value === undefined || isNaN(p.value)) {{ return '–'; }}
@@ -71,9 +78,12 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         return
 
     df = df.reset_index(drop=True).copy()
-    for c in df.columns:
-        if c == "Date" or formats.get(c) == "date":
-            df[c] = df[c].astype(str)                # ISO strings sort correctly; shown as DD-MM-YYYY
+    if "Date" in df.columns:
+        df["Date"] = df["Date"].astype(str)          # ISO strings sort correctly; shown as DD-MM-YYYY
+    # other date columns (e.g. Start / End): turn into plain DD-MM-YYYY text up front, sorted by a date comparator
+    text_dates = [c for c in df.columns if c != "Date" and formats.get(c) == "date"]
+    for c in text_dates:
+        df[c] = [d.strftime("%d-%m-%Y") for d in pd.to_datetime(df[c])]
 
     gb = GridOptionsBuilder.from_dataframe(df)
     # unSortIcon: show a faint up/down arrow on every header so sortable columns are obvious
@@ -85,6 +95,8 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         if kind in NUMBER_KINDS:
             gb.configure_column(col, type=["numericColumn"],
                                 valueFormatter=_number_formatter(*NUMBER_KINDS[kind]))
+        elif kind == "date" and col in text_dates:
+            gb.configure_column(col, comparator=DMY_COMPARE)
         elif kind == "date":
             gb.configure_column(col, valueFormatter=DATE_FORMAT)
         if col in colored:
