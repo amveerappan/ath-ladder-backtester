@@ -19,7 +19,7 @@ def yahoo_candidates(symbol: str) -> list[str]:
             out.append(f"{code.split('-')[0]}.NS")
         return out
 
-    if exch in ("BOM", "BSE"):
+    if exch == "BSE":
         return [f"{code}.BO"] if code.isdigit() else [f"{code}.BO", f"{code}.NS"]
 
     return [code]  # global ticker (AAPL, MSFT, ...)
