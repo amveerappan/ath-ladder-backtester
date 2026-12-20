@@ -83,6 +83,10 @@ class StockState:
         else:
             self.cycle_base_allocation = self.available_balance
 
+    def reset_for(self, new_ath: float) -> None:
+        """Backward-compatible alias for reset_for_new_ath."""
+        self.reset_for_new_ath(new_ath)
+
     def apply_100pct_gain_topup(self, topup_amount: float = TOPUP_AMOUNT) -> None:
         """Set base allocation to (purchased_amount + topup_amount) and refill remaining cash."""
         self.original_balance = self.purchased_amount + topup_amount
@@ -122,7 +126,7 @@ def extract_ticker_code(symbol: str) -> str:
 
 
 def is_numeric_ticker(symbol: str) -> bool:
-    """True for numeric exchange codes such as BOM:506854 or 506854."""
+    """True for numeric exchange codes such as BOM:506854, NSE:543234, or 506854."""
     code = extract_ticker_code(symbol)
     return bool(code) and code.isdigit()
 
@@ -132,6 +136,8 @@ def normalize_yahoo_symbol(symbol: str) -> str:
     sym = symbol.strip().upper()
     if sym.startswith("NSE:"):
         ticker = sym.removeprefix("NSE:").strip().split("-")[0]
+        if ticker.isdigit():
+            return f"{ticker}.BO"
         return ticker if ticker.endswith(".NS") else f"{ticker}.NS"
     if sym.startswith(("BOM:", "BSE:")):
         prefix = "BOM:" if sym.startswith("BOM:") else "BSE:"
@@ -148,7 +154,7 @@ def to_google_finance_path(symbol: str) -> Optional[str]:
     sym = symbol.strip().upper()
     if ":" in sym:
         exch, ticker = [p.strip() for p in sym.split(":", 1)]
-        if exch == "BSE":
+        if exch == "BSE" or ticker.isdigit():
             exch = "BOM"
         return f"{ticker}:{exch}"
     if sym.endswith(".NS"):
@@ -318,7 +324,7 @@ def evaluate_and_execute(
     topup_amount: float = TOPUP_AMOUNT,
     execute: bool = True,
 ) -> DecisionAction:
-    if close_price <= 0:
+    if close_price is None or close_price <= 0:
         return DecisionAction(state.symbol, "WAIT", reason="Invalid price")
 
     if not state.passed_screen:
@@ -337,4 +343,78 @@ def evaluate_and_execute(
 
     if ath_ref > state.ath:
         if execute:
-            state.reset_for
+            state.reset_for_new_ath(ath_ref)
+        return DecisionAction(
+            state.symbol,
+            "RESET_NEW_ATH",
+            reason=f"New ATH {ath_ref:,.2f}",
+        )
+
+    if execute and days_elapsed > 0:
+        state.days_since_ath += days_elapsed
+
+    topup_tag = ""
+    pre_val = state.current_value(close_price)
+    if (
+        state.purchased_amount > 0
+        and not state.topup_done_in_ath_cycle
+        and pre_val > 2.0 * state.purchased_amount
+    ):
+        if execute:
+            state.apply_100pct_gain_topup(topup_amount)
+        topup_tag = " +100k top-up"
+
+    if (
+        state.already_bought
+        and state.days_since_ath > max_days_since_ath
+        and close_price < state.ath
+    ):
+        return DecisionAction(
+            state.symbol,
+            "ROTATE_OUT",
+            reason=f"Stalled >{max_days_since_ath}d{topup_tag}",
+        )
+
+    drawdown = state.drawdown_from_ath(low_ref)
+    if drawdown > -0.10:
+        return DecisionAction(state.symbol, "WAIT", reason=f"Above -10% DD{topup_tag}")
+
+    pending_tranches = state.unfilled_reached_levels(drawdown)
+    if not pending_tranches:
+        deepest = min(lvl for lvl, _ in LADDER_TRANCHES if drawdown <= lvl)
+        return DecisionAction(
+            state.symbol,
+            "WAIT",
+            levels=[deepest],
+            reason=f"Filled{topup_tag}",
+        )
+
+    if state.available_balance <= EPS:
+        return DecisionAction(
+            state.symbol,
+            "WAIT",
+            levels=[lvl for lvl, _ in pending_tranches],
+            reason=f"No balance{topup_tag}",
+        )
+
+    total_pct = sum(pct for _, pct in pending_tranches)
+    raw_buy_amount = state.cycle_base_allocation * total_pct
+    buy_amount = min(state.available_balance, raw_buy_amount)
+
+    exec_price = low_ref if price_mode == "intraday" else close_price
+    shares = buy_amount / exec_price
+    levels_str = "+".join(f"{lvl:.0%}" for lvl, _ in pending_tranches)
+
+    if execute:
+        total_cost_before = state.avg_cost * state.shares
+        state.shares += shares
+        state.purchased_amount += buy_amount
+        rem = state.available_balance - buy_amount
+        state.available_balance = 0.0 if rem < EPS else rem
+        state.avg_cost = (
+            (total_cost_before + buy_amount) / state.shares if state.shares else 0.0
+        )
+        for lvl, _ in pending_tranches:
+            state.filled_levels[lvl] = True
+
+    reason = f"{levels_str} ({
