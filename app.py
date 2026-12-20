@@ -14,13 +14,22 @@ from ladder.metrics import xirr
 from ladder.symbols import load_symbols
 from ladder.grid import show_table
 from ladder.tables import (
-    BUCKET_FORMATS, SUMMARY_COLORED, SUMMARY_FORMATS, TRADE_COLORED, TRADE_FORMATS,
+    CONCENTRATION, SUMMARY_COLORED, SUMMARY_FORMATS, TRADE_COLORED, TRADE_FORMATS,
     inr, rank_buckets, summary_frame, trades_frame,
 )
 
 STOCKS_FILE = Path(__file__).parent / "okstocks.txt"
 
 st.set_page_config(page_title="OK Soldier ATH BackTester", layout="wide")
+st.markdown(
+    """<style>
+    @media (max-width: 640px) {
+        .block-container { padding: 1rem 0.6rem 3rem; }
+        h1 { font-size: 1.5rem !important; }
+    }
+    </style>""",
+    unsafe_allow_html=True,
+)
 st.title("OK Soldier ATH BackTester")
 st.caption("Enter an Indian (NSE/BSE) or global ticker, or **ALL** to run every stock in `okstocks.txt`.")
 
@@ -180,8 +189,15 @@ def render(res: dict):
         banner("Per-stock summary")
         show_table(summary_frame(ranked), SUMMARY_FORMATS, SUMMARY_COLORED, "summary",
                    sort_col="% of Value", ascending=False)
-        banner("Value concentration by rank (stocks ranked by current value)")
-        show_table(rank_buckets(ranked), BUCKET_FORMATS, key="buckets")
+        banner("Concentration by rank (blocks of 10 stocks, best first)")
+        for col, (attr, label) in zip(st.columns(3), CONCENTRATION):   # side by side; stacks on phones
+            with col:
+                st.markdown(f"**By {label}**")
+                show_table(rank_buckets(summaries, attr, label),
+                           {label: "inr0", f"% of {label}": "pct1"},
+                           colored=[label] if attr == "pnl" else (),
+                           key=f"buckets_{attr}", hint=False)
+        st.caption("Profit share is of net profit, so it can pass 100% when other stocks make a loss.")
     with tab_trades:
         banner("Trades")
         if trades.empty:
