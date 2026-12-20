@@ -56,16 +56,27 @@ def backtest_one(symbol: str, start: datetime, bal: float, cfg: Config):
     return run_backtest(symbol, yahoo_symbol, bars, start, bal, cfg)
 
 
-def show_table(df: pd.DataFrame):
+TABLE_COLS = [
+    "Date", "Close", "ATH", "UnitsBought", "NewInvestment", "BaseAllocation",
+    "InvestedAmount", "RemainAmount", "CurrentValue", "UnrealizedP&L", "P&L%", "Reason",
+]
+
+
+def show_table(df: pd.DataFrame, with_stock: bool = False):
+    if df.empty:
+        st.info("No buy signals in this period.")
+        return
     money = st.column_config.NumberColumn(format="%.2f")
     st.dataframe(
-        df,
+        df[(["Stock"] if with_stock else []) + TABLE_COLS],
         use_container_width=True,
         hide_index=True,
         column_config={
             "Date": st.column_config.DateColumn(format="DD-MM-YYYY"),
-            "P&L %": st.column_config.NumberColumn(format="%+.2f%%"),
-            **{c: money for c in ("Close", "ATH", "Amount", "Invested", "Cash", "Value", "P&L")},
+            "UnitsBought": st.column_config.NumberColumn(format="%d"),
+            "P&L%": st.column_config.NumberColumn(format="%+.2f%%"),
+            **{c: money for c in ("Close", "ATH", "NewInvestment", "BaseAllocation", "InvestedAmount",
+                                  "RemainAmount", "CurrentValue", "UnrealizedP&L")},
         },
     )
 
@@ -127,7 +138,7 @@ if run_btn:
 
     trades_df = trade_table(all_rows, show_all)
     if len(symbols) == 1:
-        show_table(trades_df if not trades_df.empty else pd.DataFrame(columns=["Info"]))
+        show_table(trades_df)
     else:
         tab_sum, tab_trades = st.tabs(["Per-stock summary", "Trades"])
         with tab_sum:
@@ -152,4 +163,4 @@ if run_btn:
                 },
             )
         with tab_trades:
-            show_table(trades_df)
+            show_table(trades_df, with_stock=True)
