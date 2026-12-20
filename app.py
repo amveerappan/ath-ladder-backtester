@@ -3,7 +3,7 @@ from typing import List, Tuple
 
 import streamlit as st
 
-from backtest import (  # Replace with your module name if these live in the same file
+from strategy import (  # Replace with your module name if these live in the same file
     EPS,
     LADDER_TRANCHES,
     TOPUP_AMOUNT,
