@@ -24,7 +24,7 @@ _CHECKS = {
     "ladder.charts": ["investment_figure", "pie_figure", "price_figure"],
     "ladder.metrics": ["xirr"],
     "ladder.symbols": ["load_symbols"],
-    "ladder.financials": ["load_financials"],
+    "ladder.rolling": ["scan_windows", "one_year_fits", "window_end"],
 }
 _problems = []
 for _mod, _names in _CHECKS.items():
@@ -56,13 +56,16 @@ from ladder.config import DEFAULT_LADDER, EPS, LADDER_PRESETS, Config
 from ladder.data import IST, fetch_bars, market_is_open, price_freshness_key
 from ladder.metrics import xirr
 from ladder.symbols import load_symbols
-from ladder.financials import load_financials
+from ladder.rolling import one_year_fits, scan_windows, window_end
 from ladder.grid import show_table
 from ladder.tables import (
     CONCENTRATION, SUMMARY_COLORED, SUMMARY_FORMATS, TRADE_COLORED, TRADE_FORMATS,
     inr, rank_buckets, summary_frame, to_excel_bytes, trades_frame,
 )
 
+SCAN_FORMATS = {"Start": "date", "End": "date", "Stocks traded": "inr0", "Trades": "inr0", "Invested": "inr0",
+                "Value": "inr0", "P&L": "inr0", "P&L %": "spct2", "XIRR": "spct1"}
+SCAN_COLORED = ["P&L", "P&L %", "XIRR"]
 STOCKS_FILE = Path(__file__).parent / "okstocks.txt"
 ALL_STOCKS_KEYWORD = "OKSOLDIER"      # typing this as the ticker runs every stock in okstocks.txt
 
@@ -106,7 +109,7 @@ st.markdown(
 
     /* run button */
     [data-testid="stFormSubmitButton"] button { background: linear-gradient(90deg, #2563eb, #7c3aed, #db2777);
-        color: #fff; border: 0; border-radius: 12px; padding: 0.65rem 2.2rem; min-width: 220px;
+        color: #fff; border: 0; border-radius: 12px; padding: 0.65rem 2.2rem; min-width: 180px;
         font-weight: 800; font-size: 1.05rem; letter-spacing: .3px;
         box-shadow: 0 6px 18px rgba(124, 58, 237, 0.35); transition: transform .12s, box-shadow .12s; }
     [data-testid="stFormSubmitButton"] button:hover { transform: translateY(-2px); color: #fff;
@@ -147,7 +150,12 @@ with st.form("backtest_form"):
                  "Off: the very first entry is always allowed; the limit only pauses later buys.")
         show_all = st.checkbox("Show all rows (not just buys)", value=False)
         show_charts = st.checkbox("Show charts", value=True)
-    run_btn = st.form_submit_button("🚀 Run Backtest", type="primary")
+    b1, b2, b3 = st.columns(3)
+    run_btn = b1.form_submit_button("🚀 Run Backtest", type="primary")
+    dd_btn = b2.form_submit_button("📉 Drawdown Test", type="primary",
+                                   help="Backtests every 1-year window in the date range; worst Profit % first.")
+    ru_btn = b3.form_submit_button("📈 Run-up Test", type="primary",
+                                   help="Backtests every 1-year window in the date range; best Profit % first.")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -162,10 +170,9 @@ def fmt_xirr(v: float | None) -> str:
 
 
 # ------------------------------------------------------------------ run
-def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
-            monthly_limit: float | None, stock_limit: float | None, show_all: bool, show_charts: bool,
-            strict_stall: bool = True) -> dict:
-    """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
+def prepare(raw: str, start_date: date, end_date: date, max_days: int, strict_stall: bool,
+            min_one_year: bool = False) -> dict:
+    """Validate inputs and download prices. Returns the data every kind of run needs."""
     if not raw:
         st.error("Please enter a ticker (e.g. NSE:APOLLO).")
         st.stop()
@@ -175,9 +182,12 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
     if end_date < start_date:
         st.error("End date cannot be before the start date.")
         st.stop()
+    if min_one_year and not one_year_fits(start_date, end_date):
+        st.error(f"Drawdown / Run-up tests need at least 1 year between the start and end date "
+                 f"(a start of {start_date:%d-%m-%Y} needs an end date of {window_end(start_date):%d-%m-%Y} or later).")
+        st.stop()
 
     start = datetime.combine(start_date, datetime.min.time())
-    end = datetime.combine(end_date, datetime.min.time())
     cfg = replace(Config(), max_days_since_ath=max_days, ladder=LADDER_PRESETS[DEFAULT_LADDER],
                   stall_requires_position=not strict_stall)
     symbols = [raw]
@@ -212,15 +222,40 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
             except Exception as exc:
                 errors.append(f"{sym}: {exc}")
     progress.empty()
+    return dict(symbols=symbols, data=data, errors=errors, cfg=cfg, start=start)
 
-    all_rows, summaries, run_errors, info = run_portfolio(data, symbols, start, end, balance, cfg, monthly_limit, stock_limit)
-    errors += run_errors
+
+def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
+            monthly_limit: float | None, stock_limit: float | None, show_all: bool, show_charts: bool,
+            strict_stall: bool = True) -> dict:
+    """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
+    p = prepare(raw, start_date, end_date, max_days, strict_stall)
+    end = datetime.combine(end_date, datetime.min.time())
+    all_rows, summaries, run_errors, info = run_portfolio(
+        p["data"], p["symbols"], p["start"], end, balance, p["cfg"], monthly_limit, stock_limit)
+    errors = p["errors"] + run_errors
     if not summaries:
         st.error("No stocks succeeded. " + " | ".join(errors))
         st.stop()
 
-    return dict(raw=raw, symbols=symbols, start=start, summaries=summaries, all_rows=all_rows,
-                errors=errors, show_all=show_all, show_charts=show_charts, portfolio=info)
+    return dict(kind="backtest", raw=raw, symbols=p["symbols"], start=p["start"], summaries=summaries,
+                all_rows=all_rows, errors=errors, show_all=show_all, show_charts=show_charts, portfolio=info)
+
+
+def run_scan(mode: str, raw: str, start_date: date, end_date: date, balance: float, max_days: int,
+             monthly_limit: float | None, stock_limit: float | None, strict_stall: bool = True) -> dict:
+    """Drawdown / run-up test: backtest every 1-year window in the range and keep the top 10."""
+    p = prepare(raw, start_date, end_date, max_days, strict_stall, min_one_year=True)
+    if not p["data"]:
+        st.error("No stocks succeeded. " + " | ".join(p["errors"]))
+        st.stop()
+    bar = st.progress(0.0, text="Testing 1-year windows...")
+    top, tried, traded = scan_windows(
+        p["data"], p["symbols"], start_date, end_date, balance, p["cfg"], monthly_limit, stock_limit, mode,
+        progress=lambda i, n: bar.progress(i / n, text=f"Testing 1-year windows... {i}/{n}"))
+    bar.empty()
+    return dict(kind="scan", mode=mode, raw=raw, symbols=p["symbols"], errors=p["errors"], top=top,
+                tried=tried, traded=traded, start_date=start_date, end_date=end_date)
 
 
 # --------------------------------------------------------------- render
@@ -299,26 +334,33 @@ def draw_investments(all_rows: list[dict], symbols: list[str], single: bool, inf
     show_table(tbl, {"Buys": "inr0", "Units": "inr0", "Invested": "inr2"}, key=f"inv_tbl_{pick}_{freq}")
 
 
-def draw_financials(symbols: list[str]):
-    pick = symbols[0] if len(symbols) == 1 else st.selectbox("Stock", symbols, key="fin_pick")
-    try:
-        fin = load_financials(pick)
-    except Exception as exc:
-        st.info(f"Financials unavailable: {exc}")
+def render_scan(res: dict):
+    if res["errors"]:
+        st.warning("Skipped: " + " ; ".join(res["errors"]))
+    down = res["mode"] == "drawdown"
+    single = len(res["symbols"]) == 1
+    label = res["raw"] if single else f"{ALL_STOCKS_KEYWORD} ({len(res['symbols'])} stocks)"
+    top = res["top"]
+    if top.empty:
+        st.warning(f"**{label}**: none of the {res['tried']} one-year windows had a buy, so there is nothing to rank.")
         return
-    banner(f"Financials: {pick}")
-    tbl = fin["table"].copy()
-    shown = tbl.astype(object)
-    for idx in tbl.index:
-        for c in tbl.columns:
-            v = tbl.at[idx, c]
-            shown.at[idx, c] = "n/a" if pd.isna(v) else (f"{v:+.1f}%" if idx == "YOY %" else f"{v:,.2f}")
-    st.dataframe(shown, use_container_width=True)
-    base = f" (vs {fin['yoy_base']})" if fin["yoy_base"] else ""
-    st.caption(f"Source: {fin['source']}. {fin['unit']}. YOY = latest quarter vs same quarter last year{base}.")
+    st.success(f"**{label}** | {'Drawdown' if down else 'Run-up'} test | "
+               f"{res['start_date']:%d-%m-%Y} to {res['end_date']:%d-%m-%Y} | "
+               f"**{res['tried']}** one-year windows tested, **{res['traded']}** with buys")
+    banner(f"Top {len(top)} one-year windows: " + ("worst Profit % first" if down else "best Profit % first"))
+    excel_button({"Drawdown test" if down else "Run-up test": top}, f"{res['raw']}_{res['mode']}_test",
+                 f"xl_scan_{res['mode']}")
+    show_table(top, SCAN_FORMATS, SCAN_COLORED, f"scan_{res['mode']}", sort_col="P&L %", ascending=down)
+    st.caption("Each window starts on a different calendar day and lasts exactly one year "
+               "(e.g. 01-01-2020 to 31-12-2020, then 02-01-2020 to 01-01-2021, ...). "
+               "Profit % is on the amount invested within that window; windows with no buys are ignored. "
+               "Neighbouring windows overlap heavily, so the top results often cluster around the same dates.")
 
 
 def render(res: dict):
+    if res.get("kind") == "scan":
+        render_scan(res)
+        return
     summaries, all_rows, symbols = res["summaries"], res["all_rows"], res["symbols"]
     single = len(symbols) == 1
 
@@ -351,7 +393,7 @@ def render(res: dict):
     no_buys = "No buy signals in this period."
 
     if single:
-        tab_main, tab_inv, tab_fin = st.tabs(["Backtest", "Investments", "Financials"])
+        tab_main, tab_inv = st.tabs(["Backtest", "Investments"])
         with tab_main:
             if res["show_charts"]:
                 draw_stock(summaries[0], rows_by_symbol[summaries[0].symbol], side_by_side=True)
@@ -363,14 +405,10 @@ def render(res: dict):
                 show_table(trades, TRADE_FORMATS, TRADE_COLORED, "trades_single", sort_col="Date")
         with tab_inv:
             draw_investments(all_rows, symbols, single=True, info=res['portfolio'])
-        with tab_fin:
-            draw_financials(symbols)
         return
 
-    tab_sum, tab_trades, tab_charts, tab_inv, tab_fin = st.tabs(
-        ["Per-stock summary", "Trades", "Charts", "Investments", "Financials"])
-    with tab_fin:
-        draw_financials([x.symbol for x in ranked])
+    tab_sum, tab_trades, tab_charts, tab_inv = st.tabs(
+        ["Per-stock summary", "Trades", "Charts", "Investments"])
     with tab_inv:
         draw_investments(all_rows, symbols, single=False, info=res['portfolio'])
     with tab_sum:
@@ -427,7 +465,7 @@ BUSY_OVERLAY = """
 <div class="ath-busy"><div class="ath-busy-card">
   <div class="ath-busy-spin"></div>
   <div style="font-weight:700;font-size:1.1rem">Processing&hellip;</div>
-  <div style="margin-top:6px;font-size:.95rem">Downloading prices and running the backtest.<br>
+  <div style="margin-top:6px;font-size:.95rem">Downloading prices and running the backtest(s).<br>
   This can take a while for many stocks, please wait.</div>
 </div></div>
 """
@@ -435,15 +473,17 @@ BUSY_OVERLAY = """
 # Results live in session_state so sorting (a widget outside the form) doesn't wipe them.
 busy = st.empty()
 try:
-    if run_btn:
+    if run_btn or dd_btn or ru_btn:
         busy.markdown(BUSY_OVERLAY, unsafe_allow_html=True)
         st.session_state.pop("result", None)          # a failed run must not leave the old result on screen
-        st.session_state["result"] = run_all(
-            symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
-            float(monthly_limit) if monthly_limit else None,
-            float(stock_limit) if stock_limit else None, bool(show_all), bool(show_charts),
-            strict_stall=bool(strict_stall),
-        )
+        common = (symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
+                  float(monthly_limit) if monthly_limit else None, float(stock_limit) if stock_limit else None)
+        if run_btn:
+            st.session_state["result"] = run_all(*common, bool(show_all), bool(show_charts),
+                                                 strict_stall=bool(strict_stall))
+        else:
+            st.session_state["result"] = run_scan("drawdown" if dd_btn else "runup", *common,
+                                                  strict_stall=bool(strict_stall))
     if "result" in st.session_state:
         render(st.session_state["result"])
 finally:
