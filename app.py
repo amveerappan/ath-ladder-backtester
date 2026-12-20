@@ -30,6 +30,46 @@ st.markdown(
         .block-container { padding: 1rem 0.6rem 3rem; }
         h1 { font-size: 1.5rem !important; }
     }
+
+    /* ---- title ---- */
+    h1 { background: linear-gradient(90deg, #2563eb, #7c3aed, #db2777); -webkit-background-clip: text;
+         background-clip: text; -webkit-text-fill-color: transparent; font-weight: 800 !important; }
+
+    /* ---- input card ---- */
+    [data-testid="stForm"] { position: relative; overflow: hidden; border-radius: 16px;
+        border: 1px solid rgba(124, 58, 237, 0.30); padding: 1.6rem 1.4rem 1.3rem;
+        background: linear-gradient(180deg, rgba(124,58,237,0.05), rgba(37,99,235,0.03));
+        box-shadow: 0 8px 28px rgba(37, 99, 235, 0.10); }
+    [data-testid="stForm"]::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 5px;
+        background: linear-gradient(90deg, #2563eb, #7c3aed, #db2777); }
+    .ath-form-title { font-weight: 800; font-size: 1.05rem; margin: 0 0 0.8rem; letter-spacing: .2px; }
+
+    /* labels */
+    [data-testid="stForm"] [data-testid="stWidgetLabel"] p { font-weight: 700; font-size: 0.9rem; }
+
+    /* text / number / date inputs */
+    [data-testid="stForm"] div[data-baseweb="input"],
+    [data-testid="stForm"] div[data-baseweb="base-input"] { border-radius: 10px; }
+    [data-testid="stForm"] div[data-baseweb="input"] { border: 1.5px solid rgba(124, 58, 237, 0.30);
+        transition: border-color .15s, box-shadow .15s; }
+    [data-testid="stForm"] div[data-baseweb="input"]:hover { border-color: rgba(124, 58, 237, 0.60); }
+    [data-testid="stForm"] div[data-baseweb="input"]:focus-within { border-color: #7c3aed;
+        box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.20); }
+
+    /* advanced settings box */
+    [data-testid="stForm"] [data-testid="stExpander"] details { border-radius: 12px;
+        border: 1px dashed rgba(124, 58, 237, 0.40); background: rgba(124, 58, 237, 0.03); }
+    [data-testid="stForm"] [data-testid="stExpander"] summary { font-weight: 700; }
+
+    /* run button */
+    [data-testid="stFormSubmitButton"] button { background: linear-gradient(90deg, #2563eb, #7c3aed, #db2777);
+        color: #fff; border: 0; border-radius: 12px; padding: 0.65rem 2.2rem; min-width: 220px;
+        font-weight: 800; font-size: 1.05rem; letter-spacing: .3px;
+        box-shadow: 0 6px 18px rgba(124, 58, 237, 0.35); transition: transform .12s, box-shadow .12s; }
+    [data-testid="stFormSubmitButton"] button:hover { transform: translateY(-2px); color: #fff;
+        box-shadow: 0 10px 24px rgba(124, 58, 237, 0.45); }
+    [data-testid="stFormSubmitButton"] button:active { transform: translateY(0); }
+    @media (max-width: 640px) { [data-testid="stFormSubmitButton"] button { width: 100%; } }
     </style>""",
     unsafe_allow_html=True,
 )
@@ -37,24 +77,25 @@ st.title("OK Soldier ATH BackTester")
 st.caption("Enter an Indian (NSE/BSE) or global ticker, or **ALL** to run every stock in `okstocks.txt`.")
 
 with st.form("backtest_form"):
+    st.markdown("<div class='ath-form-title'>⚙️ Backtest Setup</div>", unsafe_allow_html=True)
     c1, c2 = st.columns(2)
-    symbol_input = c1.text_input("Stock Name / Ticker", value="NSE:APOLLO",
+    symbol_input = c1.text_input("📈 Stock Name / Ticker", value="NSE:APOLLO",
                                  placeholder="e.g. NSE:SANSERA, BOM:540879, AAPL, or ALL")
     d1, d2 = c2.columns(2)
-    start_date = d1.date_input("Start Date", value=date(2026, 1, 1),
+    start_date = d1.date_input("📅 Start Date", value=date(2026, 1, 1),
                                max_value=date.today(), format="DD/MM/YYYY")
-    end_date = d2.date_input("End Date", value=date.today(),
+    end_date = d2.date_input("📅 End Date", value=date.today(),
                              max_value=date.today(), format="DD/MM/YYYY")
-    with st.expander("Advanced Settings (Optional)"):
+    with st.expander("🛠️ Advanced Settings (Optional)"):
         a1, a2 = st.columns(2)
-        balance = a1.number_input("Initial Balance (per stock)", min_value=1000.0, value=100_000.0, step=5000.0)
-        max_days = a2.number_input("Max Days below ATH", min_value=1, value=100, step=5)
+        balance = a1.number_input("💰 Initial Balance (per stock)", min_value=1000.0, value=100_000.0, step=5000.0)
+        max_days = a2.number_input("⏳ Max Days below ATH", min_value=1, value=100, step=5)
         monthly_limit = st.number_input(
-            "Max investment per month (all stocks together)", min_value=0.0, value=None, step=100_000.0,
+            "🗓️ Max investment per month (all stocks together)", min_value=0.0, value=None, step=100_000.0,
             placeholder="Default: 100 × base amount",
             help="Buys are made in order of fewest days since ATH until this monthly total is reached.")
         stock_limit = st.number_input(
-            "Max investment per stock per month (optional)", min_value=0.0, value=None, step=5_000.0,
+            "📊 Max investment per stock per month (optional)", min_value=0.0, value=None, step=5_000.0,
             placeholder="Default: no limit",
             help="Once a stock has taken this much in a calendar month, the rest of its buys wait for next month.")
         strict_stall = st.checkbox(
@@ -63,7 +104,7 @@ with st.form("backtest_form"):
                  "Off: the very first entry is always allowed; the limit only pauses later buys.")
         show_all = st.checkbox("Show all rows (not just buys)", value=False)
         show_charts = st.checkbox("Show charts", value=True)
-    run_btn = st.form_submit_button("Run Backtest", type="primary")
+    run_btn = st.form_submit_button("🚀 Run Backtest", type="primary")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
