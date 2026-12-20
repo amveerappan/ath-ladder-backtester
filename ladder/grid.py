@@ -17,11 +17,15 @@ except ImportError:                       # keep the app usable without the extr
 HEADER_CSS = {
     ".ag-header": {"background": "linear-gradient(90deg, #2563eb, #7c3aed, #db2777) !important"},
     ".ag-header-cell, .ag-header-group-cell": {"background": "transparent !important"},
-    ".ag-header-cell-text": {"color": "#ffffff !important", "font-weight": "700 !important"},
+    ".ag-header-cell-text": {"color": "#ffffff !important", "font-weight": "700 !important",
+                             "white-space": "normal !important", "word-break": "break-word !important"},
     ".ag-header-icon, .ag-sort-indicator-icon .ag-icon, .ag-sort-none-icon, "
     ".ag-sort-ascending-icon, .ag-sort-descending-icon":
         {"color": "#ffffff !important", "opacity": "1 !important"},
     ".ag-header-cell-sortable": {"cursor": "pointer"},
+    # wrapped cells/headers: break long unbroken text (e.g. symbols) instead of cutting it off with "..."
+    ".ag-cell-wrap-text": {"word-break": "break-word !important", "line-height": "1.4 !important",
+                           "padding-top": "6px !important", "padding-bottom": "6px !important"},
 }
 
 # kind -> (decimals, signed, percent)
@@ -73,7 +77,8 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
     gb = GridOptionsBuilder.from_dataframe(df)
     # unSortIcon: show a faint up/down arrow on every header so sortable columns are obvious
     gb.configure_default_column(filter=False, sortable=True, resizable=True, unSortIcon=True,
-                                suppressMenu=True, suppressHeaderMenuButton=True, minWidth=60)
+                                suppressMenu=True, suppressHeaderMenuButton=True, minWidth=60,
+                                wrapText=True, autoHeight=True, wrapHeaderText=True, autoHeaderHeight=True)
     for col in df.columns:
         kind = formats.get(col)
         if kind in NUMBER_KINDS:
