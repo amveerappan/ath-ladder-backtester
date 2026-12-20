@@ -256,8 +256,17 @@ def render(res: dict):
         draw_investments(all_rows, symbols, single=False, info=res['portfolio'])
     with tab_sum:
         banner("Per-stock summary")
-        show_table(summary_frame(ranked), SUMMARY_FORMATS, SUMMARY_COLORED, "summary",
-                   sort_col="% of Value", ascending=False)
+        show_idle = st.checkbox("Show stocks with no trades", value=False, key="show_idle")
+        shown = ranked if show_idle else [x for x in ranked if x.trades > 0]
+        hidden = len(ranked) - len(shown)
+        if hidden:
+            st.caption(f"{hidden} stock(s) with no trades hidden (never reached a buy rung, "
+                       f"or paused by 'Max Days below ATH'). Tick the box above to list them.")
+        if shown:
+            show_table(summary_frame(shown), SUMMARY_FORMATS, SUMMARY_COLORED, "summary",
+                       sort_col="% of Value", ascending=False)
+        else:
+            st.info("No stock traded in this period.")
         banner("Concentration by rank (blocks of 10 stocks, best first)")
         for col, (attr, label) in zip(st.columns(3), CONCENTRATION):   # side by side; stacks on phones
             with col:
