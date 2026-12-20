@@ -71,8 +71,9 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         return
 
     df = df.reset_index(drop=True).copy()
-    if "Date" in df.columns:
-        df["Date"] = df["Date"].astype(str)          # ISO strings sort correctly; shown as DD-MM-YYYY
+    for c in df.columns:
+        if c == "Date" or formats.get(c) == "date":
+            df[c] = df[c].astype(str)                # ISO strings sort correctly; shown as DD-MM-YYYY
 
     gb = GridOptionsBuilder.from_dataframe(df)
     # unSortIcon: show a faint up/down arrow on every header so sortable columns are obvious
