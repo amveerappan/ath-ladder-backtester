@@ -14,7 +14,6 @@ class Summary:
     symbol: str
     yahoo_symbol: str
     balance: float                          # capital allocated to this stock
-    roc_pct: float                          # P&L as % of that capital (not of the invested amount)
     first_bar: datetime
     last_bar: datetime
     last_close: float
@@ -101,6 +100,7 @@ def run_portfolio(
                 "Action": dec.action,
                 "Close": bar.close,
                 "ATH": st.ath,
+                "ATHDiff": (bar.close / st.ath - 1.0) * 100.0 if st.ath > 0 else 0.0,
                 "DaysSinceATH": st.days_since_ath(d),
                 "UnitsBought": dec.shares,
                 "NewInvestment": dec.amount,
@@ -124,7 +124,6 @@ def run_portfolio(
         rows += s["rows"]
         summaries.append(Summary(
             symbol=sym, yahoo_symbol=s["yahoo"], balance=balance,
-            roc_pct=st.pnl(last.close) / balance * 100.0 if balance > 0 else 0.0,
             first_bar=s["window"][0].date, last_bar=last.date, last_close=last.close,
             initial_ath=s["initial_ath"], ath=st.ath, days_since_ath=st.days_since_ath(last.date),
             trades=s["trades"], shares=st.shares, invested=st.invested, cash=st.cash,

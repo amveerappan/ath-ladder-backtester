@@ -1,12 +1,28 @@
 """Market data access (Yahoo Finance via yfinance)."""
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
 import yfinance as yf
 
 from .config import Config
 from .symbols import yahoo_candidates
+
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def market_is_open(now: datetime | None = None) -> bool:
+    """NSE/BSE cash session: Mon-Fri 09:15-15:30 IST (exchange holidays are not known here)."""
+    now = (now or datetime.now(IST)).astimezone(IST)
+    return now.weekday() < 5 and (9, 15) <= (now.hour, now.minute) <= (15, 30)
+
+
+def price_freshness_key() -> str:
+    """Cache-busting key: changes every minute while the market is open (so the last bar's close is
+    the live CMP), and once per day otherwise (the last bar is then the final close)."""
+    now = datetime.now(IST)
+    return f"live-{int(time.time() // 60)}" if market_is_open(now) else f"closed-{now:%Y-%m-%d}"
 
 
 class Bar(NamedTuple):

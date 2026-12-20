@@ -8,7 +8,7 @@ GREEN, RED = "#16a34a", "#dc2626"
 STRIPE = "background-color: rgba(59, 130, 246, 0.10)"      # translucent: works in light & dark themes
 
 TRADE_COLS = [
-    "Date", "Close", "ATH", "DaysSinceATH", "UnitsBought", "NewInvestment", "BaseAllocation",
+    "Date", "Close", "ATH", "ATHDiff", "DaysSinceATH", "UnitsBought", "NewInvestment", "BaseAllocation",
     "InvestedAmount", "RemainAmount", "CurrentValue", "UnrealizedP&L", "P&L%", "Reason",
 ]
 
@@ -33,10 +33,12 @@ def summary_frame(ranked: list[Summary]) -> pd.DataFrame:
     total = sum(x.value for x in ranked)
     return pd.DataFrame([
         {
-            "Stock": x.symbol, "Close": x.last_close, "ATH": x.ath, "Days since ATH": x.days_since_ath, "Trades": x.trades,
+            "Stock": x.symbol, "CMP/Close": x.last_close, "ATH": x.ath,
+            "ATH Diff": (x.last_close / x.ath - 1.0) * 100.0 if x.ath > EPS else 0.0,
+            "Days since ATH": x.days_since_ath, "Trades": x.trades,
             "Units": x.shares, "Invested": x.invested, "Value": x.value,
             "% of Value": x.value / total * 100.0 if total > EPS else 0.0,
-            "P&L": x.pnl, "P&L %": x.pnl_pct, "ROC %": x.roc_pct,
+            "P&L": x.pnl, "P&L %": x.pnl_pct,
             "XIRR": x.xirr if x.xirr is not None else float("nan"),
         }
         for x in ranked
@@ -61,7 +63,8 @@ def rank_buckets(summaries: list[Summary], attr: str, label: str, size: int = 10
 
 def trades_frame(rows: list[dict], everything: bool, with_stock: bool) -> pd.DataFrame:
     data = rows if everything else [r for r in rows if r["Action"] == "BUY"]
-    return pd.DataFrame(data, columns=(["Stock"] if with_stock else []) + TRADE_COLS)
+    df = pd.DataFrame(data, columns=(["Stock"] if with_stock else []) + TRADE_COLS)
+    return df.rename(columns={"Close": "CMP/Close"})      # last row = live CMP during market hours
 
 
 def sort_df(df: pd.DataFrame, column: str, ascending: bool) -> pd.DataFrame:
@@ -80,11 +83,11 @@ FORMATS = {
     "date": lambda v: v.strftime("%d-%m-%Y"),
 }
 
-SUMMARY_FORMATS = {"Close": "inr1", "ATH": "inr1", "Days since ATH": "inr0", "Trades": "inr0", "Units": "inr0", "Invested": "inr1",
-                   "Value": "inr0", "% of Value": "pct1", "P&L": "inr0", "P&L %": "spct1", "ROC %": "spct2", "XIRR": "spct1"}
-SUMMARY_COLORED = ["P&L", "P&L %", "ROC %", "XIRR"]
+SUMMARY_FORMATS = {"CMP/Close": "inr1", "ATH": "inr1", "ATH Diff": "spct1", "Days since ATH": "inr0", "Trades": "inr0", "Units": "inr0", "Invested": "inr1",
+                   "Value": "inr0", "% of Value": "pct1", "P&L": "inr0", "P&L %": "spct1", "XIRR": "spct1"}
+SUMMARY_COLORED = ["P&L", "P&L %", "XIRR"]
 
-TRADE_FORMATS = {"Date": "date", "Close": "inr2", "ATH": "inr2", "DaysSinceATH": "inr0", "UnitsBought": "inr0", "NewInvestment": "inr2",
+TRADE_FORMATS = {"Date": "date", "CMP/Close": "inr2", "ATH": "inr2", "ATHDiff": "spct2", "DaysSinceATH": "inr0", "UnitsBought": "inr0", "NewInvestment": "inr2",
                  "BaseAllocation": "inr2", "InvestedAmount": "inr2", "RemainAmount": "inr2",
                  "CurrentValue": "inr2", "UnrealizedP&L": "inr2", "P&L%": "spct2"}
 TRADE_COLORED = ["UnrealizedP&L", "P&L%"]
