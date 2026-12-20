@@ -1,0 +1,110 @@
+"""Table building, sorting and styling (pandas only, no Streamlit)."""
+import pandas as pd
+
+from .backtest import Summary
+from .config import EPS
+
+GREEN, RED = "#16a34a", "#dc2626"
+STRIPE = "background-color: rgba(59, 130, 246, 0.10)"      # translucent: works in light & dark themes
+
+TRADE_COLS = [
+    "Date", "Close", "ATH", "UnitsBought", "NewInvestment", "BaseAllocation",
+    "InvestedAmount", "RemainAmount", "CurrentValue", "UnrealizedP&L", "P&L%", "Reason",
+]
+
+
+def inr(x: float, decimals: int = 2) -> str:
+    """Format a number with Indian digit grouping, e.g. 12,34,567.89."""
+    whole, _, frac = f"{abs(x):.{decimals}f}".partition(".")
+    if len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        groups = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            groups.insert(0, head)
+        whole = ",".join(groups + [tail])
+    return ("-" if x < 0 else "") + whole + (f".{frac}" if frac else "")
+
+
+# ---------------------------------------------------------------- frames
+def summary_frame(ranked: list[Summary]) -> pd.DataFrame:
+    total = sum(x.value for x in ranked)
+    return pd.DataFrame([
+        {
+            "Stock": x.symbol, "Close": x.last_close, "ATH": x.ath, "Trades": x.trades,
+            "Units": x.shares, "Invested": x.invested, "Value": x.value,
+            "% of Value": x.value / total * 100.0 if total > EPS else 0.0,
+            "P&L": x.pnl, "P&L %": x.pnl_pct,
+            "XIRR": x.xirr if x.xirr is not None else float("nan"),
+        }
+        for x in ranked
+    ])
+
+
+def rank_buckets(ranked: list[Summary], size: int = 10) -> pd.DataFrame:
+    """Share of total current value held by each block of `size` stocks (ranked by value)."""
+    total = sum(x.value for x in ranked)
+    out = []
+    for i in range(0, len(ranked), size):
+        chunk = ranked[i:i + size]
+        v = sum(x.value for x in chunk)
+        out.append({"Stocks": f"{i + 1}-{i + len(chunk)}", "Value": v,
+                    "% of Value": v / total * 100.0 if total > EPS else 0.0})
+    return pd.DataFrame(out)
+
+
+def trades_frame(rows: list[dict], everything: bool, with_stock: bool) -> pd.DataFrame:
+    data = rows if everything else [r for r in rows if r["Action"] == "BUY"]
+    return pd.DataFrame(data, columns=(["Stock"] if with_stock else []) + TRADE_COLS)
+
+
+def sort_df(df: pd.DataFrame, column: str, ascending: bool) -> pd.DataFrame:
+    """Stable sort, so ties keep their original (e.g. stock-then-date) order."""
+    return df.sort_values(column, ascending=ascending, kind="mergesort", na_position="last")
+
+
+# ---------------------------------------------------------------- styling
+FORMATS = {
+    "inr0": lambda v: inr(v, 0),
+    "inr1": lambda v: inr(v, 1),
+    "inr2": lambda v: inr(v, 2),
+    "pct1": lambda v: f"{v:.1f}%",
+    "spct1": lambda v: f"{v:+.1f}%",
+    "spct2": lambda v: f"{v:+.2f}%",
+    "date": lambda v: v.strftime("%d-%m-%Y"),
+}
+
+SUMMARY_FORMATS = {"Close": "inr1", "ATH": "inr1", "Trades": "inr0", "Units": "inr0", "Invested": "inr1",
+                   "Value": "inr0", "% of Value": "pct1", "P&L": "inr0", "P&L %": "spct1", "XIRR": "spct1"}
+SUMMARY_COLORED = ["P&L", "P&L %", "XIRR"]
+
+TRADE_FORMATS = {"Date": "date", "Close": "inr2", "ATH": "inr2", "UnitsBought": "inr0", "NewInvestment": "inr2",
+                 "BaseAllocation": "inr2", "InvestedAmount": "inr2", "RemainAmount": "inr2",
+                 "CurrentValue": "inr2", "UnrealizedP&L": "inr2", "P&L%": "spct2"}
+TRADE_COLORED = ["UnrealizedP&L", "P&L%"]
+
+BUCKET_FORMATS = {"Value": "inr0", "% of Value": "pct1"}
+
+
+def _safe(fn):
+    return lambda v: "–" if pd.isna(v) else fn(v)
+
+
+def _sign_color(v) -> str:
+    if pd.isna(v) or v == 0:
+        return ""
+    return f"color: {GREEN if v > 0 else RED}; font-weight: 600"
+
+
+def style(df: pd.DataFrame, formats: dict[str, str], colored: list[str] | tuple = ()):
+    """Indian-format numbers, zebra-striped rows, green/red P&L, bold first column."""
+    sty = df.reset_index(drop=True).style
+    sty = sty.format({c: _safe(FORMATS[k]) for c, k in formats.items() if c in df.columns})
+    sty = sty.apply(lambda row: [STRIPE if row.name % 2 else ""] * len(row), axis=1)
+    colored = [c for c in colored if c in df.columns]
+    if colored:
+        apply_cells = getattr(sty, "map", None) or sty.applymap      # pandas >=2.1 / older
+        sty = apply_cells(_sign_color, subset=colored)
+    return sty.set_properties(subset=[df.columns[0]], **{"font-weight": "600"})
