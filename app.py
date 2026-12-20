@@ -31,6 +31,21 @@ with st.form("backtest_form"):
     run_btn = st.form_submit_button("Run Backtest", type="primary")
 
 
+def inr(x: float, decimals: int = 2) -> str:
+    """Format a number with Indian digit grouping, e.g. 12,34,567.89."""
+    whole, _, frac = f"{abs(x):.{decimals}f}".partition(".")
+    if len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        groups = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            groups.insert(0, head)
+        whole = ",".join(groups + [tail])
+    return ("-" if x < 0 else "") + whole + (f".{frac}" if frac else "")
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_bars(symbol: str, start_iso: str, cfg: Config):
     return fetch_bars(symbol, datetime.fromisoformat(start_iso), cfg)
@@ -102,8 +117,8 @@ if run_btn:
     value = sum(s.value for s in summaries)
     pnl_pct = (value - invested) / invested * 100.0 if invested > EPS else 0.0
     label = raw if len(symbols) == 1 else f"ALL ({len(summaries)}/{len(symbols)} stocks)"
-    st.success(f"**{label}** | Invested: **{invested:,.2f}** | "
-               f"Current Value: **{value:,.2f}** | Profit %: **{pnl_pct:+.2f}%**")
+    st.success(f"**{label}** | Invested: **{inr(invested)}** | "
+               f"Current Value: **{inr(value)}** | Profit %: **{pnl_pct:+.2f}%**")
 
     late = [s for s in summaries if (s.first_bar - start).days > 7]
     if late:
@@ -116,7 +131,25 @@ if run_btn:
     else:
         tab_sum, tab_trades = st.tabs(["Per-stock summary", "Trades"])
         with tab_sum:
-            sdf = pd.DataFrame(asdict(s) for s in summaries).sort_values("pnl_pct", ascending=False)
-            st.dataframe(sdf, use_container_width=True, hide_index=True)
+            cols = ["symbol", "last_close", "ath", "trades", "shares", "invested", "value", "pnl", "pnl_pct"]
+            sdf = pd.DataFrame(asdict(s) for s in summaries)[cols].sort_values("pnl_pct", ascending=False)
+            one = lambda label: st.column_config.NumberColumn(label, format="%.1f")
+            zero = lambda label: st.column_config.NumberColumn(label, format="%.0f")
+            st.dataframe(
+                sdf,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "symbol": "Stock",
+                    "last_close": one("Close"),
+                    "ath": one("ATH"),
+                    "trades": st.column_config.NumberColumn("Trades", format="%d"),
+                    "shares": st.column_config.NumberColumn("Units", format="%d"),
+                    "invested": one("Invested"),
+                    "value": zero("Value"),
+                    "pnl": zero("P&L"),
+                    "pnl_pct": st.column_config.NumberColumn("P&L %", format="%+.1f%%"),
+                },
+            )
         with tab_trades:
             show_table(trades_df)
