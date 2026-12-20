@@ -1,8 +1,11 @@
 """Plotly figures for one stock's backtest (no Streamlit dependency)."""
+import math
+
 import pandas as pd
 import plotly.graph_objects as go
 
 from .backtest import Summary
+from .tables import inr
 
 BLUE, GREEN, RED, AMBER, SLATE = "#2563eb", "#16a34a", "#dc2626", "#f59e0b", "#64748b"
 
@@ -69,43 +72,87 @@ def price_figure(symbol: str, rows: list[dict]) -> go.Figure:
     return fig
 
 
-def investment_figure(rows: list[dict], freq: str, title: str) -> go.Figure | None:
-    """Bar chart of money invested per day or month (+ cumulative line).
+def _inr_short(v: float) -> str:
+    """Indian short form: 12.5 L (lakh), 3.4 Cr (crore); plain digits below a lakh."""
+    a = abs(v)
+    if a >= 1e7:
+        return f"{v / 1e7:.2f}".rstrip("0").rstrip(".") + " Cr"
+    if a >= 1e5:
+        return f"{v / 1e5:.2f}".rstrip("0").rstrip(".") + " L"
+    return inr(v, 0)
 
-    `rows` are backtest rows (one stock, or all stocks to get the sum). `freq` is "Day" or "Month".
-    Returns None when there are no buys.
+
+def _inr_ticks(vmax: float, n: int = 5) -> tuple[list[float], list[str]]:
+    """Round tick values from 0 up to just above `vmax`, labelled in lakh / crore."""
+    if vmax <= 0:
+        return [0.0], ["0"]
+    raw = vmax / n
+    mag = 10 ** math.floor(math.log10(raw))
+    step = next(m * mag for m in (1, 2, 2.5, 5, 10) if m * mag >= raw)
+    vals = [step * i for i in range(int(vmax // step) + 2)]
+    return vals, [_inr_short(v) for v in vals]
+
+
+def _money(v: float) -> str:
+    return f"₹{inr(v, 0)} ({_inr_short(v)})"
+
+
+def investment_figure(rows: list[dict], freq: str, title: str) -> go.Figure | None:
+    """Bars of money invested per day / month, plus lines for total invested so far and the
+    current market value of those holdings. Axes are in lakh / crore.
+
+    `rows` are ALL backtest rows (every day, not just buys) of one stock, or of all stocks to get the
+    sum. `freq` is "Day" or "Month". Returns None when there are no buys.
     """
-    buys = [r for r in rows if r["Action"] == "BUY"]
-    if not buys:
+    if not any(r["Action"] == "BUY" for r in rows):
         return None
 
-    df = pd.DataFrame(buys)
+    df = pd.DataFrame(rows)
     df["Date"] = pd.to_datetime(df["Date"])
     df["Period"] = df["Date"].dt.to_period("M").dt.to_timestamp() if freq == "Month" else df["Date"].dt.normalize()
-    g = (df.groupby("Period")
-           .agg(Amount=("NewInvestment", "sum"), Buys=("NewInvestment", "size"),
-                Stocks=("Stock", "nunique"), Units=("UnitsBought", "sum"))
-           .sort_index())
-    g["Cumulative"] = g["Amount"].cumsum()
+    periods = sorted(df["Period"].unique())
+
+    buys = df[df["Action"] == "BUY"]
+    g = (buys.groupby("Period")
+             .agg(Amount=("NewInvestment", "sum"), Buys=("NewInvestment", "size"),
+                  Stocks=("Stock", "nunique"), Units=("UnitsBought", "sum"))
+             .reindex(periods, fill_value=0))
+
+    # position at the end of each period: last known value per stock, carried forward, summed over stocks
+    def stock_total(col: str) -> pd.Series:
+        last = df.sort_values("Date").groupby(["Period", "Stock"])[col].last().unstack()
+        return last.reindex(periods).ffill().fillna(0.0).sum(axis=1)
+
+    g["Cumulative"] = stock_total("InvestedAmount")
+    g["Value"] = stock_total("CurrentValue")
     fmt = "%b %Y" if freq == "Month" else "%d-%b-%Y"
+    x = list(g.index)
 
     fig = go.Figure()
     fig.add_bar(
-        x=g.index, y=g["Amount"], name=f"Invested ({freq.lower()})", marker_color=BLUE,
-        customdata=g[["Buys", "Stocks", "Units", "Cumulative"]].to_numpy(),
-        hovertemplate=("%{x|" + fmt + "}<br>Invested %{y:,.0f}<br>Buys %{customdata[0]} | "
-                       "Stocks %{customdata[1]} | Units %{customdata[2]:,.0f}"
-                       "<br>Cumulative %{customdata[3]:,.0f}<extra></extra>"),
+        x=x, y=g["Amount"], name=f"Invested this {freq.lower()}", marker_color=BLUE,
+        customdata=[f"{_money(a)}<br>{int(b)} buys | {int(s)} stocks | {int(u):,} units"
+                    for a, b, s, u in zip(g["Amount"], g["Buys"], g["Stocks"], g["Units"])],
+        hovertemplate="%{customdata}<extra>Invested this " + freq.lower() + "</extra>",
     )
-    fig.add_scatter(x=g.index, y=g["Cumulative"], name="Cumulative invested", mode="lines+markers",
-                    yaxis="y2", line=dict(color=AMBER, width=2), marker=dict(size=5),
-                    hovertemplate="Cumulative %{y:,.0f}<extra></extra>")
+    fig.add_scatter(x=x, y=g["Cumulative"], name="Total invested so far", mode="lines", yaxis="y2",
+                    line=dict(color=AMBER, width=2, shape="hv"),
+                    customdata=[_money(v) for v in g["Cumulative"]],
+                    hovertemplate="%{customdata}<extra>Total invested</extra>")
+    fig.add_scatter(x=x, y=g["Value"], name="Current value of holdings", mode="lines", yaxis="y2",
+                    line=dict(color=GREEN, width=2.5),
+                    customdata=[_money(v) for v in g["Value"]],
+                    hovertemplate="%{customdata}<extra>Value of holdings</extra>")
+
+    bar_vals, bar_text = _inr_ticks(float(g["Amount"].max()))
+    line_vals, line_text = _inr_ticks(float(max(g["Cumulative"].max(), g["Value"].max())))
     fig.update_layout(
-        title=title, height=420, margin=dict(t=60, b=60, l=10, r=10), bargap=0.25,
-        hovermode="x unified" if freq == "Month" else "closest",
+        title=title, height=460, margin=dict(t=60, b=70, l=10, r=10), bargap=0.25, hovermode="x unified",
         legend=dict(orientation="h", yanchor="top", y=-0.15, xanchor="left", x=0),
-        yaxis=dict(title="Invested per " + freq.lower()),
-        yaxis2=dict(title="Cumulative", overlaying="y", side="right", showgrid=False),
+        yaxis=dict(title=f"Invested per {freq.lower()} (₹)", tickmode="array", tickvals=bar_vals,
+                   ticktext=bar_text, range=[0, bar_vals[-1]]),
+        yaxis2=dict(title="Total invested / value (₹)", overlaying="y", side="right", showgrid=False,
+                    tickmode="array", tickvals=line_vals, ticktext=line_text, range=[0, line_vals[-1]]),
         xaxis=dict(type="date", tickformat="%b %Y" if freq == "Month" else "%d-%b"),
     )
     return fig
