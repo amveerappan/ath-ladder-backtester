@@ -53,6 +53,10 @@ with st.form("backtest_form"):
             "Max investment per month (all stocks together)", min_value=0.0, value=None, step=100_000.0,
             placeholder="Default: 100 × base amount",
             help="Buys are made in order of fewest days since ATH until this monthly total is reached.")
+        stock_limit = st.number_input(
+            "Max investment per stock per month (optional)", min_value=0.0, value=None, step=5_000.0,
+            placeholder="Default: no limit",
+            help="Once a stock has taken this much in a calendar month, the rest of its buys wait for next month.")
         show_all = st.checkbox("Show all rows (not just buys)", value=False)
         show_charts = st.checkbox("Show charts", value=True)
     run_btn = st.form_submit_button("Run Backtest", type="primary")
@@ -71,7 +75,7 @@ def fmt_xirr(v: float | None) -> str:
 
 # ------------------------------------------------------------------ run
 def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
-            monthly_limit: float | None, show_all: bool, show_charts: bool) -> dict:
+            monthly_limit: float | None, stock_limit: float | None, show_all: bool, show_charts: bool) -> dict:
     """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
     if not raw:
         st.error("Please enter a ticker (e.g. NSE:APOLLO) or ALL.")
@@ -115,7 +119,7 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
                 errors.append(f"{sym}: {exc}")
     progress.empty()
 
-    all_rows, summaries, run_errors, info = run_portfolio(data, symbols, start, end, balance, cfg, monthly_limit)
+    all_rows, summaries, run_errors, info = run_portfolio(data, symbols, start, end, balance, cfg, monthly_limit, stock_limit)
     errors += run_errors
     if not summaries:
         st.error("No stocks succeeded. " + " | ".join(errors))
@@ -161,7 +165,8 @@ def draw_stock(s: Summary, rows: list[dict], side_by_side: bool = False):
 def draw_investments(all_rows: list[dict], symbols: list[str], single: bool, info: dict):
     """Day-wise / month-wise investment bars: one stock's detail, or the sum across all stocks."""
     st.caption(f"Monthly investment limit (all stocks together): **{inr(info['limit'], 0)}** | "
-               f"Buys held back by the limit: **{info['held_back']}**")
+               f"Per-stock monthly limit: **{inr(info['stock_limit'], 0) if info['stock_limit'] else 'none'}** | "
+               f"Buys cut short by a limit: **{info['held_back']}**")
     c1, c2 = st.columns(2)
     freq = c1.selectbox("Group by", ["Day", "Month"], index=1, key="inv_freq")
     if single:
@@ -276,7 +281,8 @@ if run_btn:
     st.session_state.pop("result", None)          # a failed run must not leave the old result on screen
     st.session_state["result"] = run_all(
         symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
-        float(monthly_limit) if monthly_limit else None, bool(show_all), bool(show_charts),
+        float(monthly_limit) if monthly_limit else None,
+        float(stock_limit) if stock_limit else None, bool(show_all), bool(show_charts),
     )
 if "result" in st.session_state:
     render(st.session_state["result"])
