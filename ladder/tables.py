@@ -1,4 +1,6 @@
 """Table building, sorting and styling (pandas only, no Streamlit)."""
+import io
+
 import pandas as pd
 
 from .backtest import Summary
@@ -114,3 +116,40 @@ def style(df: pd.DataFrame, formats: dict[str, str], colored: list[str] | tuple 
         apply_cells = getattr(sty, "map", None) or sty.applymap      # pandas >=2.1 / older
         sty = apply_cells(_sign_color, subset=colored)
     return sty.set_properties(subset=[df.columns[0]], **{"font-weight": "600"})
+
+
+# ---------------------------------------------------------------- excel export
+def to_excel_bytes(sheets: dict[str, pd.DataFrame]) -> bytes:
+    """One .xlsx with a sheet per frame: styled header, frozen top row, widths fitted to the content."""
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as xw:
+        for name, df in sheets.items():
+            name = name[:31]                                   # Excel's sheet-name limit
+            df.to_excel(xw, sheet_name=name, index=False)
+            ws = xw.sheets[name]
+            ws.freeze_panes = "A2"
+            for cell in ws[1]:
+                cell.font = Font(bold=True, color="FFFFFF")
+                cell.fill = PatternFill("solid", fgColor="2563EB")
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            for i, col in enumerate(df.columns, 1):
+                letter = get_column_letter(i)
+                series = df[col]
+                if pd.api.types.is_datetime64_any_dtype(series) or (len(series) and hasattr(series.iloc[0], "year")):
+                    fmt = "DD-MM-YYYY"
+                elif pd.api.types.is_float_dtype(series):
+                    fmt = "#,##0.00"
+                elif pd.api.types.is_integer_dtype(series):
+                    fmt = "#,##0"
+                else:
+                    fmt = None
+                if fmt:
+                    for cell in ws[letter][1:]:
+                        cell.number_format = fmt
+                shown = series.map(lambda v: "" if pd.isna(v) else (f"{v:,.2f}" if isinstance(v, float) else str(v)))
+                width = max([len(str(col))] + [len(s) for s in shown.head(500)]) + 3
+                ws.column_dimensions[letter].width = min(max(width, 10), 60 if col == "Reason" else 30)
+    return buf.getvalue()
