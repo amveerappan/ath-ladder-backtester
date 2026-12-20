@@ -287,14 +287,38 @@ def render(res: dict):
 
 
 # ----------------------------------------------------------------- main
+# Full-screen "please wait" overlay shown while a run is computing / rendering.
+BUSY_OVERLAY = """
+<style>
+@keyframes ath-spin { to { transform: rotate(360deg); } }
+.ath-busy { position: fixed; inset: 0; z-index: 999999; display: flex; align-items: center;
+            justify-content: center; background: rgba(15, 23, 42, 0.45); }
+.ath-busy-card { background: #ffffff; color: #111827; padding: 28px 40px; border-radius: 14px;
+                 text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,.35); max-width: 80vw; }
+.ath-busy-spin { width: 54px; height: 54px; margin: 0 auto 16px; border-radius: 50%;
+                 border: 6px solid #e5e7eb; border-top-color: #7c3aed; animation: ath-spin .9s linear infinite; }
+</style>
+<div class="ath-busy"><div class="ath-busy-card">
+  <div class="ath-busy-spin"></div>
+  <div style="font-weight:700;font-size:1.1rem">Processing&hellip;</div>
+  <div style="margin-top:6px;font-size:.95rem">Downloading prices and running the backtest.<br>
+  This can take a while for many stocks, please wait.</div>
+</div></div>
+"""
+
 # Results live in session_state so sorting (a widget outside the form) doesn't wipe them.
-if run_btn:
-    st.session_state.pop("result", None)          # a failed run must not leave the old result on screen
-    st.session_state["result"] = run_all(
-        symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
-        float(monthly_limit) if monthly_limit else None,
-        float(stock_limit) if stock_limit else None, bool(show_all), bool(show_charts),
-        strict_stall=bool(strict_stall),
-    )
-if "result" in st.session_state:
-    render(st.session_state["result"])
+busy = st.empty()
+try:
+    if run_btn:
+        busy.markdown(BUSY_OVERLAY, unsafe_allow_html=True)
+        st.session_state.pop("result", None)          # a failed run must not leave the old result on screen
+        st.session_state["result"] = run_all(
+            symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
+            float(monthly_limit) if monthly_limit else None,
+            float(stock_limit) if stock_limit else None, bool(show_all), bool(show_charts),
+            strict_stall=bool(strict_stall),
+        )
+    if "result" in st.session_state:
+        render(st.session_state["result"])
+finally:
+    busy.empty()                                      # also clears the overlay if the run stops on an error
