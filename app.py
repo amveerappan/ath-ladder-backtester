@@ -9,6 +9,10 @@ from strategy import (
     normalize_yahoo_symbol,
 )
 
+DEFAULT_PRICE_MODE = "intraday"
+DEFAULT_LOOKBACK_DAYS = 365
+DEFAULT_AUTO_ADJUST = True
+
 st.set_page_config(page_title="ATH Drawdown Ladder Backtester", layout="wide")
 st.title("ATH Drawdown Ladder Backtester")
 st.caption("Enter an Indian (NSE/BSE) or global stock ticker and a start date to run the backtest.")
@@ -31,13 +35,12 @@ with st.form("backtest_form"):
         )
 
     with st.expander("Advanced Settings (Optional)"):
-        a1, a2, a3, a4 = st.columns(4)
+        a1, a2 = st.columns(2)
         with a1:
             balance = st.number_input("Initial Balance", min_value=1000.0, value=100000.0, step=5000.0)
         with a2:
-            max_days = st.number_input("Max Days Since ATH", min_value=1, value=100, step=5)
-        raw_prices = st.checkbox("Use unadjusted prices (--raw-prices)", value=False)
-        all_rows = st.checkbox("Show all rows (not just BUY)", value=False)
+            max_days = st.number_input("Max Days", min_value=1, value=100, step=5)
+        all_rows = st.checkbox("Show all rows", value=False)
 
     run_btn = st.form_submit_button("Run Backtest", type="primary")
 
@@ -78,15 +81,14 @@ if run_btn:
 
     # --- Validation 3: Fetch market data & check ticker exists ---
     yahoo_symbol = normalize_yahoo_symbol(raw_symbol)
-    auto_adjust = not raw_prices
 
     with st.spinner(f"Fetching data for {yahoo_symbol}..."):
         try:
             series = cached_ohlc(
                 yahoo_symbol,
                 start_dt.isoformat(),
-                int(lookback_days),
-                auto_adjust,
+                DEFAULT_LOOKBACK_DAYS,
+                DEFAULT_AUTO_ADJUST,
             )
         except ValueError:
             st.error(
@@ -144,7 +146,7 @@ if run_btn:
             close_price=cl,
             high_price=hi,
             low_price=lo,
-            price_mode=price_mode,
+            price_mode=DEFAULT_PRICE_MODE,
             max_days_since_ath=int(max_days),
             days_elapsed=days_elapsed,
         )
