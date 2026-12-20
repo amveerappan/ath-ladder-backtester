@@ -1,4 +1,5 @@
-"""Run the strategy over a bar series and collect results."""
+"""Run the strategy over all stocks day by day (shared monthly limit, priority by days since ATH)."""
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -19,6 +20,7 @@ class Summary:
     last_close: float
     initial_ath: float
     ath: float
+    days_since_ath: int                     # on the last bar
     trades: int
     shares: int
     invested: float
@@ -30,76 +32,97 @@ class Summary:
     flows: list                             # (date, cash flow): buys negative, final value positive
 
 
-def run_backtest(
-    symbol: str,
-    yahoo_symbol: str,
-    bars: list[Bar],
+def run_portfolio(
+    data: dict[str, tuple[str, list[Bar]]],     # symbol -> (yahoo symbol, bars)
+    symbols: list[str],
     start: datetime,
     end: datetime,
     balance: float,
     cfg: Config,
-) -> tuple[list[dict], Summary]:
-    window = [b for b in bars if start <= b.date <= end]
-    if not window:
-        raise ValueError(
-            f"No trading data between {start:%d-%m-%Y} and {end:%d-%m-%Y} "
-            f"(data available {bars[0].date:%d-%m-%Y} to {bars[-1].date:%d-%m-%Y})."
+    monthly_limit: float | None = None,
+) -> tuple[list[dict], list[Summary], list[str], dict]:
+    """Returns (rows, summaries, errors, info).
+
+    Every stock has its own `balance`. Each day the stocks that have a bar are processed in priority
+    order: fewest days since their ATH first. A buy only goes through while the total invested in
+    that calendar month (all stocks together) stays within `monthly_limit`
+    (default: cfg.monthly_limit_multiple x balance).
+    """
+    limit = monthly_limit if monthly_limit and monthly_limit > 0 else cfg.monthly_limit_multiple * balance
+    peak = (lambda b: b.high) if cfg.price_mode == "intraday" else (lambda b: b.close)
+
+    stocks: dict[str, dict] = {}
+    errors: list[str] = []
+    for sym in symbols:
+        if sym not in data:
+            continue
+        yahoo, bars = data[sym]
+        window = [b for b in bars if start <= b.date <= end]
+        if not window:
+            errors.append(f"{sym}: No trading data between {start:%d-%m-%Y} and {end:%d-%m-%Y} "
+                          f"(data available {bars[0].date:%d-%m-%Y} to {bars[-1].date:%d-%m-%Y}).")
+            continue
+        prior = [b for b in bars if b.date < start]
+        seed = max(prior, key=peak) if prior else window[0]        # the bar that made the ATH
+        stocks[sym] = dict(
+            yahoo=yahoo, window=window, by_date={b.date: b for b in window},
+            initial_ath=peak(seed),
+            state=StockState.start(sym, balance, peak(seed), seed.date),
+            rows=[], flows=[], trades=0,
         )
 
-    peak = (lambda b: b.high) if cfg.price_mode == "intraday" else (lambda b: b.close)
-    prior = [peak(b) for b in bars if b.date < start]
-    initial_ath = max(prior) if prior else peak(window[0])
+    order = {s: i for i, s in enumerate(symbols)}
+    dates = sorted({b.date for s in stocks.values() for b in s["window"]})
+    spent: dict[tuple[int, int], float] = defaultdict(float)
+    held_back = 0
 
-    state = StockState.start(symbol, balance, initial_ath)
+    for d in dates:
+        month = (d.year, d.month)
+        today = [sym for sym in stocks if d in stocks[sym]["by_date"]]
+        today.sort(key=lambda sym: (stocks[sym]["state"].days_since_ath(d), order[sym]))
+        for sym in today:
+            s, st, bar = stocks[sym], stocks[sym]["state"], stocks[sym]["by_date"][d]
+            dec = step(st, bar, cfg, limit - spent[month])
+            held_back += dec.capped
+            if dec.action == "BUY":
+                spent[month] += dec.amount
+                s["trades"] += 1
+                s["flows"].append((d, -dec.amount))
+            s["rows"].append({
+                "Stock": sym,
+                "Date": d.date(),
+                "Action": dec.action,
+                "Close": bar.close,
+                "ATH": st.ath,
+                "DaysSinceATH": st.days_since_ath(d),
+                "UnitsBought": dec.shares,
+                "NewInvestment": dec.amount,
+                "BaseAllocation": st.allocation,
+                "InvestedAmount": st.invested,
+                "RemainAmount": st.cash,
+                "CurrentValue": st.value(bar.close),
+                "UnrealizedP&L": st.pnl(bar.close),
+                "P&L%": st.pnl_pct(bar.close),
+                "Reason": dec.reason,
+            })
+
     rows: list[dict] = []
-    trades = 0
-    flows: list[tuple[datetime, float]] = []
-    prev = None
-
-    for bar in window:
-        days = (bar.date - prev).days if prev else 0
-        prev = bar.date
-        d = step(state, bar, days, cfg)
-        trades += d.action == "BUY"
-        if d.action == "BUY":
-            flows.append((bar.date, -d.amount))
-        rows.append({
-            "Stock": symbol,
-            "Date": bar.date.date(),
-            "Action": d.action,
-            "Close": bar.close,
-            "ATH": state.ath,
-            "UnitsBought": d.shares,
-            "NewInvestment": d.amount,
-            "BaseAllocation": state.allocation,
-            "InvestedAmount": state.invested,
-            "RemainAmount": state.cash,
-            "CurrentValue": state.value(bar.close),
-            "UnrealizedP&L": state.pnl(bar.close),
-            "P&L%": state.pnl_pct(bar.close),
-            "Reason": d.reason,
-        })
-
-    last = window[-1]
-    flows.append((last.date, state.value(last.close)))
-    summary = Summary(
-        symbol=symbol,
-        yahoo_symbol=yahoo_symbol,
-        balance=balance,
-        roc_pct=state.pnl(last.close) / balance * 100.0 if balance > 0 else 0.0,
-        first_bar=window[0].date,
-        last_bar=last.date,
-        last_close=last.close,
-        initial_ath=initial_ath,
-        ath=state.ath,
-        trades=trades,
-        shares=state.shares,
-        invested=state.invested,
-        cash=state.cash,
-        value=state.value(last.close),
-        pnl=state.pnl(last.close),
-        pnl_pct=state.pnl_pct(last.close),
-        xirr=xirr(flows) if state.invested > 0 else None,
-        flows=flows,
-    )
-    return rows, summary
+    summaries: list[Summary] = []
+    for sym in symbols:
+        if sym not in stocks:
+            continue
+        s, st = stocks[sym], stocks[sym]["state"]
+        last = s["window"][-1]
+        flows = s["flows"] + [(last.date, st.value(last.close))]
+        rows += s["rows"]
+        summaries.append(Summary(
+            symbol=sym, yahoo_symbol=s["yahoo"], balance=balance,
+            roc_pct=st.pnl(last.close) / balance * 100.0 if balance > 0 else 0.0,
+            first_bar=s["window"][0].date, last_bar=last.date, last_close=last.close,
+            initial_ath=s["initial_ath"], ath=st.ath, days_since_ath=st.days_since_ath(last.date),
+            trades=s["trades"], shares=st.shares, invested=st.invested, cash=st.cash,
+            value=st.value(last.close), pnl=st.pnl(last.close), pnl_pct=st.pnl_pct(last.close),
+            xirr=xirr(flows) if st.invested > 0 else None, flows=flows,
+        ))
+    info = dict(limit=limit, held_back=held_back, spent={f"{y}-{m:02d}": v for (y, m), v in sorted(spent.items())})
+    return rows, summaries, errors, info

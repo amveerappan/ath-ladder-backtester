@@ -1,6 +1,7 @@
 """Pure strategy logic: state + one-bar decision. No I/O."""
 import math
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from .config import EPS, Config
 from .data import Bar
@@ -10,19 +11,22 @@ from .data import Bar
 class StockState:
     symbol: str
     ath: float
+    ath_date: datetime           # date the current ATH was made (drives "days since ATH")
     allocation: float            # base allocation (grows by +invested on each 100% gain, capped)
     original_allocation: float   # starting base allocation, used for the cap
     cash: float                  # un-invested cash
     cycle_base: float            # denominator for ladder % buys
     invested: float = 0.0
     shares: int = 0
-    days_since_ath: int = 0
     raised_at: float = 0.0       # invested amount when the base was last raised
     filled: set = field(default_factory=set)
 
     @classmethod
-    def start(cls, symbol: str, balance: float, ath: float) -> "StockState":
-        return cls(symbol, ath, balance, balance, balance, balance)
+    def start(cls, symbol: str, balance: float, ath: float, ath_date: datetime) -> "StockState":
+        return cls(symbol, ath, ath_date, balance, balance, balance, balance)
+
+    def days_since_ath(self, on: datetime) -> int:
+        return max(0, (on - self.ath_date).days)
 
     def value(self, price: float) -> float:
         return self.shares * price
@@ -38,14 +42,15 @@ class StockState:
         self.cash = 0.0 if remaining < EPS else remaining
         self.cycle_base = self.allocation if cfg.rebase_mode == "original" else self.cash
 
-    def new_ath(self, price: float, cfg: Config) -> None:
+    def new_ath(self, price: float, on: datetime, cfg: Config) -> None:
         self.ath = price
-        self.days_since_ath = 0
+        self.ath_date = on
         self.filled.clear()
         self._rebase(cfg)
 
     def raise_base(self, cfg: Config) -> bool:
-        """100% gain: new base = old base + invested, capped at N x the original base."""
+        """100% gain: new base = old base + invested, never above N x the original base
+        (e.g. 50,000 -> at most 1,50,000; 1,00,000 -> at most 3,00,000), in any number of steps."""
         cap = self.original_allocation * cfg.max_allocation_multiple
         new_alloc = min(self.allocation + self.invested, cap)
         if new_alloc <= self.allocation + EPS:
@@ -62,6 +67,7 @@ class Decision:
     reason: str = ""
     shares: int = 0
     amount: float = 0.0
+    capped: bool = False  # a rung was held back by the monthly investment limit
 
 
 def _fill_price(level: float, bar: Bar, ath: float, cfg: Config) -> float:
@@ -75,8 +81,11 @@ def _fill_price(level: float, bar: Bar, ath: float, cfg: Config) -> float:
     return max(px, bar.low)
 
 
-def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decision:
+def step(state: StockState, bar: Bar, cfg: Config, spend_cap: float = math.inf) -> Decision:
     """Evaluate one bar and mutate `state` if a buy / reset happens.
+
+    `spend_cap` is what is still allowed to be invested this month across all stocks; a rung whose
+    cost does not fit is skipped (it stays open and is retried on a later bar).
 
     Note: a bar's High and Low cannot be ordered within the day, so a bar that sets a new ATH is
     treated as a reset only; any dip on that same bar is ignored (buying starts from the next bar).
@@ -90,13 +99,13 @@ def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decisio
             tag = f" | 100% gain: base -> {state.allocation:,.0f}"
 
     if high > state.ath:
-        state.new_ath(high, cfg)
+        state.new_ath(high, bar.date, cfg)
         return Decision("NEW_ATH", f"New ATH {high:,.2f}{tag}")
 
-    state.days_since_ath += days_elapsed
+    days_since_ath = state.days_since_ath(bar.date)
 
     stall_applies = state.invested > 0 or not cfg.stall_requires_position
-    if stall_applies and state.days_since_ath > cfg.max_days_since_ath and bar.close < state.ath:
+    if stall_applies and days_since_ath > cfg.max_days_since_ath and bar.close < state.ath:
         return Decision("STALLED", f"No new ATH for >{cfg.max_days_since_ath}d, buying paused{tag}")
 
     drawdown = (low - state.ath) / state.ath
@@ -109,7 +118,8 @@ def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decisio
     if state.cash <= EPS:
         return Decision("WAIT", f"No cash left{tag}")
 
-    cash, shares, cost, bought = state.cash, 0, 0.0, []
+    cash, shares, cost, bought, capped = state.cash, 0, 0.0, [], False
+    room = spend_cap
     for lvl, pct in pending:                         # shallowest rung first, each at its own fill price
         if cash <= EPS:
             break
@@ -118,11 +128,17 @@ def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decisio
         if n < 1:
             continue                                  # rung stays open, retried on a later bar
         spend = n * px
+        if spend > room + EPS:                        # does not fit in this month's limit
+            capped = True
+            continue
+        room -= spend
         shares += n
         cost += spend
         cash -= spend
         bought.append((lvl, pct))
     if not bought:
+        if capped:
+            return Decision("WAIT", f"Monthly investment limit reached{tag}", capped=True)
         return Decision("WAIT", f"Budget below 1 share{tag}")
 
     state.shares += shares
@@ -132,4 +148,4 @@ def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decisio
 
     levels = "+".join(f"{lvl:.0%}" for lvl, _ in bought)
     total_pct = sum(pct for _, pct in bought)
-    return Decision("BUY", f"{levels} ({total_pct:.0%}){tag}", shares, cost)
+    return Decision("BUY", f"{levels} ({total_pct:.0%}){tag}", shares, cost, capped)

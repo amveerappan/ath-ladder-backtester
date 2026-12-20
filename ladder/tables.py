@@ -8,7 +8,7 @@ GREEN, RED = "#16a34a", "#dc2626"
 STRIPE = "background-color: rgba(59, 130, 246, 0.10)"      # translucent: works in light & dark themes
 
 TRADE_COLS = [
-    "Date", "Close", "ATH", "UnitsBought", "NewInvestment", "BaseAllocation",
+    "Date", "Close", "ATH", "DaysSinceATH", "UnitsBought", "NewInvestment", "BaseAllocation",
     "InvestedAmount", "RemainAmount", "CurrentValue", "UnrealizedP&L", "P&L%", "Reason",
 ]
 
@@ -33,7 +33,7 @@ def summary_frame(ranked: list[Summary]) -> pd.DataFrame:
     total = sum(x.value for x in ranked)
     return pd.DataFrame([
         {
-            "Stock": x.symbol, "Close": x.last_close, "ATH": x.ath, "Trades": x.trades,
+            "Stock": x.symbol, "Close": x.last_close, "ATH": x.ath, "Days since ATH": x.days_since_ath, "Trades": x.trades,
             "Units": x.shares, "Invested": x.invested, "Value": x.value,
             "% of Value": x.value / total * 100.0 if total > EPS else 0.0,
             "P&L": x.pnl, "P&L %": x.pnl_pct, "ROC %": x.roc_pct,
@@ -80,11 +80,11 @@ FORMATS = {
     "date": lambda v: v.strftime("%d-%m-%Y"),
 }
 
-SUMMARY_FORMATS = {"Close": "inr1", "ATH": "inr1", "Trades": "inr0", "Units": "inr0", "Invested": "inr1",
+SUMMARY_FORMATS = {"Close": "inr1", "ATH": "inr1", "Days since ATH": "inr0", "Trades": "inr0", "Units": "inr0", "Invested": "inr1",
                    "Value": "inr0", "% of Value": "pct1", "P&L": "inr0", "P&L %": "spct1", "ROC %": "spct2", "XIRR": "spct1"}
 SUMMARY_COLORED = ["P&L", "P&L %", "ROC %", "XIRR"]
 
-TRADE_FORMATS = {"Date": "date", "Close": "inr2", "ATH": "inr2", "UnitsBought": "inr0", "NewInvestment": "inr2",
+TRADE_FORMATS = {"Date": "date", "Close": "inr2", "ATH": "inr2", "DaysSinceATH": "inr0", "UnitsBought": "inr0", "NewInvestment": "inr2",
                  "BaseAllocation": "inr2", "InvestedAmount": "inr2", "RemainAmount": "inr2",
                  "CurrentValue": "inr2", "UnrealizedP&L": "inr2", "P&L%": "spct2"}
 TRADE_COLORED = ["UnrealizedP&L", "P&L%"]
