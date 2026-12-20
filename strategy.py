@@ -1,8 +1,9 @@
-import argparse
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+import re
 from typing import Dict, List, Optional, Tuple
 
+import requests
 import yfinance as yf
 
 
@@ -18,6 +19,7 @@ LADDER_TRANCHES: List[Tuple[float, float]] = [
 
 EPS = 1e-6
 TOPUP_AMOUNT = 100_000.0
+DEFAULT_LOOKBACK_DAYS = 365
 
 
 @dataclass
@@ -128,8 +130,16 @@ def evaluate_and_execute(
     if not state.passed_screen:
         return DecisionAction(state.symbol, "WAIT", reason="Failed screen")
 
-    ath_ref = high_price if (price_mode == "intraday" and high_price and high_price > 0) else close_price
-    low_ref = low_price if (price_mode == "intraday" and low_price and low_price > 0) else close_price
+    ath_ref = (
+        high_price
+        if (price_mode == "intraday" and high_price and high_price > 0)
+        else close_price
+    )
+    low_ref = (
+        low_price
+        if (price_mode == "intraday" and low_price and low_price > 0)
+        else close_price
+    )
 
     # 1. New ATH -> rebase cycle_base_allocation & reset ladder (and allow 1 top-up in new cycle)
     if ath_ref > state.ath:
@@ -158,7 +168,11 @@ def evaluate_and_execute(
         topup_tag = " +100k top-up"
 
     # 3. Stalled / High ATH age rotation check
-    if state.already_bought and state.days_since_ath > max_days_since_ath and close_price < state.ath:
+    if (
+        state.already_bought
+        and state.days_since_ath > max_days_since_ath
+        and close_price < state.ath
+    ):
         return DecisionAction(
             state.symbol,
             "ROTATE_OUT",
@@ -202,7 +216,9 @@ def evaluate_and_execute(
         state.purchased_amount += buy_amount
         rem = state.available_balance - buy_amount
         state.available_balance = 0.0 if rem < EPS else rem
-        state.avg_cost = (total_cost_before + buy_amount) / state.shares if state.shares else 0.0
+        state.avg_cost = (
+            (total_cost_before + buy_amount) / state.shares if state.shares else 0.0
+        )
         for lvl, _ in pending_tranches:
             state.filled_levels[lvl] = True
 
@@ -218,27 +234,63 @@ def evaluate_and_execute(
 
 
 def normalize_yahoo_symbol(symbol: str) -> str:
-    """Convert exchange-prefixed tickers like NSE:SANSERA or BOM:SANSERA to Yahoo suffixes."""
+    """Convert exchange-prefixed tickers like NSE:APOLLO or BOM:540879 to Yahoo suffixes."""
     sym = symbol.strip().upper()
     if sym.startswith("NSE:"):
-        ticker = sym.removeprefix("NSE:").strip()
+        ticker = sym.removeprefix("NSE:").strip().split("-")[0]
         return ticker if ticker.endswith(".NS") else f"{ticker}.NS"
-    if sym.startswith("BOM:"):
-        ticker = sym.removeprefix("BOM:").strip()
+    if sym.startswith(("BOM:", "BSE:")):
+        prefix = "BOM:" if sym.startswith("BOM:") else "BSE:"
+        ticker = sym.removeprefix(prefix).strip()
         return ticker if ticker.endswith(".BO") else f"{ticker}.BO"
-    if sym.startswith("BSE:"):
-        ticker = sym.removeprefix("BSE:").strip()
-        return ticker if ticker.endswith(".BO") else f"{ticker}.BO"
+    if ":" in sym:
+        _, ticker = sym.split(":", 1)
+        return ticker.strip()
     return sym
 
 
-def parse_ddmmyyyy(date_str: str) -> datetime:
+def to_google_finance_path(symbol: str) -> Optional[str]:
+    """Convert tickers/suffixes to Google Finance quote path format (e.g., 506854:BOM)."""
+    sym = symbol.strip().upper()
+    if ":" in sym:
+        exch, ticker = [p.strip() for p in sym.split(":", 1)]
+        if exch == "BSE":
+            exch = "BOM"
+        return f"{ticker}:{exch}"
+    if sym.endswith(".NS"):
+        return f"{sym[:-3]}:NSE"
+    if sym.endswith(".BO"):
+        return f"{sym[:-3]}:BOM"
+    return None
+
+
+def fetch_google_finance_latest_price(symbol: str, timeout: float = 8.0) -> Optional[float]:
+    """Best-effort fallback for current price only (no historical OHLC ladder)."""
+    gf_ticker = to_google_finance_path(symbol)
+    if not gf_ticker:
+        return None
+    url = f"https://www.google.com/finance/quote/{gf_ticker}"
+    headers = {"User-Agent": "Mozilla/5.0"}
     try:
-        return datetime.strptime(date_str, "%d%m%Y")
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            f"Invalid date '{date_str}'. Expected format ddmmyyyy (e.g., 01012024)."
-        ) from exc
+        resp = requests.get(url, headers=headers, timeout=timeout)
+        if resp.status_code != 200:
+            return None
+        match = re.search(r'data-last-price="([0-9.]+)"', resp.text)
+        if match:
+            return float(match.group(1))
+    except Exception:
+        return None
+    return None
+
+
+def _candidate_yahoo_symbols(symbol: str) -> List[str]:
+    primary = normalize_yahoo_symbol(symbol)
+    candidates = [primary]
+    if primary.endswith(".BO"):
+        candidates.append(primary[:-3] + ".NS")
+    elif primary.endswith(".NS"):
+        candidates.append(primary[:-3] + ".BO")
+    return candidates
 
 
 def _extract_col(df, col_name: str):
@@ -251,29 +303,41 @@ def _extract_col(df, col_name: str):
 def fetch_ohlc_series(
     symbol: str,
     start_date: datetime,
-    lookback_days: int = 365,
+    lookback_days: int = DEFAULT_LOOKBACK_DAYS,
     auto_adjust: bool = True,
 ) -> List[Tuple[datetime, float, float, float]]:
-    """Fetch daily High, Low, Close prices starting from start_date (with lookback to seed ATH)."""
+    """Fetch daily OHLC from yfinance (trying alternate Indian suffix), with GF quote fallback error."""
     fetch_start = (start_date - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
-    df = yf.download(symbol, start=fetch_start, auto_adjust=auto_adjust, progress=False)
-    if df.empty:
-        raise ValueError(f"No market data returned for symbol '{symbol}'.")
 
-    high_s = _extract_col(df, "High")
-    low_s = _extract_col(df, "Low")
-    close_s = _extract_col(df, "Close")
+    for candidate in _candidate_yahoo_symbols(symbol):
+        df = yf.download(candidate, start=fetch_start, auto_adjust=auto_adjust, progress=False)
+        if df is None or df.empty:
+            continue
 
-    series: List[Tuple[datetime, float, float, float]] = []
-    for ts in close_s.index:
-        hi = float(high_s.loc[ts])
-        lo = float(low_s.loc[ts])
-        cl = float(close_s.loc[ts])
-        if cl > 0:
-            hi = max(hi, cl) if hi > 0 else cl
-            lo = min(lo, cl) if lo > 0 else cl
-            series.append((ts.to_pydatetime().replace(tzinfo=None), hi, lo, cl))
-    return series
+        high_s = _extract_col(df, "High")
+        low_s = _extract_col(df, "Low")
+        close_s = _extract_col(df, "Close")
+
+        series: List[Tuple[datetime, float, float, float]] = []
+        for ts in close_s.index:
+            hi = float(high_s.loc[ts])
+            lo = float(low_s.loc[ts])
+            cl = float(close_s.loc[ts])
+            if cl > 0:
+                hi = max(hi, cl) if hi > 0 else cl
+                lo = min(lo, cl) if lo > 0 else cl
+                series.append((ts.to_pydatetime().replace(tzinfo=None), hi, lo, cl))
+
+        if series:
+            return series
+
+    gf_price = fetch_google_finance_latest_price(symbol)
+    if gf_price is not None:
+        raise ValueError(
+            f"Google Finance shows quote {gf_price:.2f} for '{symbol}', "
+            "but no historical OHLC series is available via Yahoo."
+        )
+    raise ValueError(f"No market data returned for symbol '{symbol}'.")
 
 
 def format_log_table(
@@ -336,163 +400,12 @@ def format_log_table(
         ]
         return "| " + " | ".join(parts) + " |"
 
-    sep = "| " + " | ".join(
-        ("-" * max(1, w - 1) + ":" if a == "r" else "-" * w)
-        for w, a in zip(widths, aligns)
-    ) + " |"
+    sep = (
+        "| "
+        + " | ".join(
+            ("-" * max(1, w - 1) + ":" if a == "r" else "-" * w)
+            for w, a in zip(widths, aligns)
+        )
+        + " |"
+    )
     return "\n".join([fmt_row(headers), sep, *(fmt_row(r) for r in rows)])
-
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Backtest the ATH drawdown ladder strategy on a real stock."
-    )
-    parser.add_argument(
-        "symbol",
-        help="Stock ticker (e.g., AAPL, NSE:APOLLO, BOM:540879, APOLLO.NS)",
-    )
-    parser.add_argument(
-        "start_date",
-        type=parse_ddmmyyyy,
-        help="Backtest start date in ddmmyyyy format (e.g., 01012024)",
-    )
-    parser.add_argument(
-        "--price-mode",
-        choices=["intraday", "close"],
-        default="intraday",
-        help="Use High/Low for ATH & ladder triggers (intraday) or Close only (close)",
-    )
-    parser.add_argument(
-        "--raw-prices",
-        action="store_true",
-        help="Fetch unadjusted OHLC prices (auto_adjust=False) instead of split/dividend adjusted",
-    )
-    parser.add_argument(
-        "--balance",
-        type=float,
-        default=100_000.0,
-        help="Initial allocation balance (default: 100000)",
-    )
-    parser.add_argument(
-        "--topup-amount",
-        type=float,
-        default=TOPUP_AMOUNT,
-        help="Top-up cash added on >100%% gain (default: 100000)",
-    )
-    parser.add_argument(
-        "--max-days",
-        type=int,
-        default=100,
-        help="Max days since ATH before rotation flag (default: 100)",
-    )
-    parser.add_argument(
-        "--lookback-days",
-        type=int,
-        default=365,
-        help="Prior calendar days used to seed initial ATH (default: 365)",
-    )
-    parser.add_argument(
-        "--all-rows",
-        action="store_true",
-        help="Print all rows (WAIT, RESET_NEW_ATH, ROTATE_OUT) instead of BUY rows only",
-    )
-    return parser.parse_args()
-
-
-if __name__ == "__main__":
-    args = parse_args()
-    raw_symbol = args.symbol.strip().upper()
-    yahoo_symbol = normalize_yahoo_symbol(raw_symbol)
-    auto_adjust = not args.raw_prices
-    series = fetch_ohlc_series(
-        yahoo_symbol,
-        args.start_date,
-        lookback_days=args.lookback_days,
-        auto_adjust=auto_adjust,
-    )
-
-    prior_highs = [hi for dt, hi, _lo, _cl in series if dt < args.start_date]
-    backtest_rows = [(dt, hi, lo, cl) for dt, hi, lo, cl in series if dt >= args.start_date]
-    if not backtest_rows:
-        raise SystemExit(
-            f"No trading bars found for {raw_symbol} ({yahoo_symbol}) on or after {args.start_date:%Y-%m-%d}."
-        )
-
-    initial_ath = max(prior_highs) if prior_highs else backtest_rows[0][1]
-
-    stock = StockState(
-        symbol=raw_symbol,
-        original_balance=args.balance,
-        cycle_base_allocation=args.balance,
-        available_balance=args.balance,
-        ath=initial_ath,
-        days_since_ath=0,
-        rebase_mode="remaining",
-    )
-
-    records: List[
-        Tuple[str, float, float, str, float, float, float, float, float, float, float, float, str]
-    ] = []
-    prev_dt: datetime = backtest_rows[0][0]
-
-    for idx, (dt, hi, lo, cl) in enumerate(backtest_rows):
-        days_elapsed = 0 if idx == 0 else max(1, (dt - prev_dt).days)
-        prev_dt = dt
-
-        res = evaluate_and_execute(
-            stock,
-            close_price=cl,
-            high_price=hi,
-            low_price=lo,
-            price_mode=args.price_mode,
-            max_days_since_ath=args.max_days,
-            days_elapsed=days_elapsed,
-            topup_amount=args.topup_amount,
-        )
-        if not args.all_rows and res.action != "BUY":
-            continue
-
-        records.append(
-            (
-                dt.strftime("%d%m%Y"),
-                cl,
-                stock.ath,
-                res.action,
-                res.shares_bought,
-                res.amount,
-                stock.original_balance,
-                stock.purchased_amount,
-                stock.available_balance,
-                stock.current_value(cl),
-                stock.unrealized_pnl(cl),
-                stock.unrealized_pnl_pct(cl),
-                res.reason,
-            )
-        )
-
-    # Append final row showing today's (latest available close) value
-    latest_dt, _latest_hi, _latest_lo, latest_cl = backtest_rows[-1]
-    records.append(
-        (
-            latest_dt.strftime("%d%m%Y"),
-            latest_cl,
-            stock.ath,
-            "TODAY",
-            0.0,
-            0.0,
-            stock.original_balance,
-            stock.purchased_amount,
-            stock.available_balance,
-            stock.current_value(latest_cl),
-            stock.unrealized_pnl(latest_cl),
-            stock.unrealized_pnl_pct(latest_cl),
-            "Today's value",
-        )
-    )
-
-    adj_label = "unadjusted" if args.raw_prices else "auto_adjust"
-    print(
-        f"Symbol: {raw_symbol} ({yahoo_symbol}) | Mode: {args.price_mode} ({adj_label}) | "
-        f"Start: {args.start_date:%d%m%Y} | Seed ATH: {initial_ath:,.2f}"
-    )
-    print(format_log_table(records))
