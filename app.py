@@ -21,8 +21,11 @@ with st.form("backtest_form"):
     c1, c2 = st.columns(2)
     symbol_input = c1.text_input("Stock Name / Ticker", value="NSE:APOLLO",
                                  placeholder="e.g. NSE:SANSERA, BOM:540879, AAPL, or ALL")
-    start_date = c2.date_input("Start Date", value=date(2026, 1, 1),
+    d1, d2 = c2.columns(2)
+    start_date = d1.date_input("Start Date", value=date(2026, 1, 1),
                                max_value=date.today(), format="DD/MM/YYYY")
+    end_date = d2.date_input("End Date", value=date.today(),
+                             max_value=date.today(), format="DD/MM/YYYY")
     with st.expander("Advanced Settings (Optional)"):
         a1, a2 = st.columns(2)
         balance = a1.number_input("Initial Balance (per stock)", min_value=1000.0, value=100_000.0, step=5000.0)
@@ -51,9 +54,9 @@ def cached_bars(symbol: str, start_iso: str, cfg: Config):
     return fetch_bars(symbol, datetime.fromisoformat(start_iso), cfg)
 
 
-def backtest_one(symbol: str, start: datetime, bal: float, cfg: Config):
+def backtest_one(symbol: str, start: datetime, end: datetime, bal: float, cfg: Config):
     yahoo_symbol, bars = cached_bars(symbol, start.isoformat(), cfg)
-    return run_backtest(symbol, yahoo_symbol, bars, start, bal, cfg)
+    return run_backtest(symbol, yahoo_symbol, bars, start, end, bal, cfg)
 
 
 TABLE_COLS = [
@@ -91,7 +94,12 @@ if run_btn:
         st.error("Please enter a ticker (e.g. NSE:APOLLO) or ALL.")
         st.stop()
 
+    if end_date < start_date:
+        st.error("End date cannot be before the start date.")
+        st.stop()
+
     start = datetime.combine(start_date, datetime.min.time())
+    end = datetime.combine(end_date, datetime.min.time())
     cfg = replace(Config(), max_days_since_ath=int(max_days))
     symbols = [raw]
     if raw == "ALL":
@@ -111,7 +119,7 @@ if run_btn:
     for i, sym in enumerate(symbols, 1):
         progress.progress(i / len(symbols), text=f"{sym} ({i}/{len(symbols)})")
         try:
-            rows, summ = backtest_one(sym, start, float(balance), cfg)
+            rows, summ = backtest_one(sym, start, end, float(balance), cfg)
             all_rows += rows
             summaries.append(summ)
         except Exception as exc:
@@ -128,7 +136,8 @@ if run_btn:
     value = sum(s.value for s in summaries)
     pnl_pct = (value - invested) / invested * 100.0 if invested > EPS else 0.0
     label = raw if len(symbols) == 1 else f"ALL ({len(summaries)}/{len(symbols)} stocks)"
-    st.success(f"**{label}** | Invested: **{inr(invested)}** | "
+    as_of = max(s.last_bar for s in summaries)
+    st.success(f"**{label}** | As of **{as_of:%d-%m-%Y}** | Invested: **{inr(invested)}** | "
                f"Current Value: **{inr(value)}** | Profit %: **{pnl_pct:+.2f}%**")
 
     late = [s for s in summaries if (s.first_bar - start).days > 7]
