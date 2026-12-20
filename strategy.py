@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import re
+import time
 from typing import Dict, List, Optional, Tuple
 
 import requests
@@ -101,136 +102,29 @@ class DecisionAction:
     reason: str = ""
 
 
-def rank_candidates_by_ath_age(
-    states: List[StockState],
-    max_days_rule: int = 100,
-) -> List[StockState]:
-    """Sort candidates by fewest days since ATH (freshest pullbacks first)."""
-    eligible = [s for s in states if s.passed_screen]
-    return sorted(
-        eligible,
-        key=lambda s: (s.days_since_ath > max_days_rule, s.days_since_ath, s.symbol),
-    )
+@dataclass
+class MarketFetchResult:
+    series: List[Tuple[datetime, float, float, float]]
+    source: str  # "yfinance_download", "yfinance_history", "google_spot_only", "none"
+    spot_price: Optional[float] = None
+    warning: Optional[str] = None
 
 
-def evaluate_and_execute(
-    state: StockState,
-    close_price: float,
-    high_price: Optional[float] = None,
-    low_price: Optional[float] = None,
-    price_mode: str = "intraday",
-    max_days_since_ath: int = 100,
-    days_elapsed: int = 1,
-    topup_amount: float = TOPUP_AMOUNT,
-    execute: bool = True,
-) -> DecisionAction:
-    if close_price <= 0:
-        return DecisionAction(state.symbol, "WAIT", reason="Invalid price")
+def extract_ticker_code(symbol: str) -> str:
+    """Return the core ticker without exchange prefix or Yahoo suffix."""
+    sym = symbol.strip().upper()
+    if ":" in sym:
+        sym = sym.split(":", 1)[1].strip()
+    for suffix in (".NS", ".BO"):
+        if sym.endswith(suffix):
+            sym = sym[: -len(suffix)]
+    return sym
 
-    if not state.passed_screen:
-        return DecisionAction(state.symbol, "WAIT", reason="Failed screen")
 
-    ath_ref = (
-        high_price
-        if (price_mode == "intraday" and high_price and high_price > 0)
-        else close_price
-    )
-    low_ref = (
-        low_price
-        if (price_mode == "intraday" and low_price and low_price > 0)
-        else close_price
-    )
-
-    # 1. New ATH -> rebase cycle_base_allocation & reset ladder (and allow 1 top-up in new cycle)
-    if ath_ref > state.ath:
-        if execute:
-            state.reset_for_new_ath(ath_ref)
-        return DecisionAction(
-            state.symbol,
-            "RESET_NEW_ATH",
-            reason=f"New ATH {ath_ref:,.2f}",
-        )
-
-    # Advance ATH age on non-ATH bars when executing
-    if execute and days_elapsed > 0:
-        state.days_since_ath += days_elapsed
-
-    # 2. If unrealized profit > 100%, set base allocation to invested + topup_amount (once/ATH cycle)
-    topup_tag = ""
-    pre_val = state.current_value(close_price)
-    if (
-        state.purchased_amount > 0
-        and not state.topup_done_in_ath_cycle
-        and pre_val > 2.0 * state.purchased_amount
-    ):
-        if execute:
-            state.apply_100pct_gain_topup(topup_amount)
-        topup_tag = " +100k top-up"
-
-    # 3. Stalled / High ATH age rotation check
-    if (
-        state.already_bought
-        and state.days_since_ath > max_days_since_ath
-        and close_price < state.ath
-    ):
-        return DecisionAction(
-            state.symbol,
-            "ROTATE_OUT",
-            reason=f"Stalled >{max_days_since_ath}d{topup_tag}",
-        )
-
-    drawdown = state.drawdown_from_ath(low_ref)
-    if drawdown > -0.10:
-        return DecisionAction(state.symbol, "WAIT", reason=f"Above -10% DD{topup_tag}")
-
-    # 4. Cumulative unfilled rungs <= drawdown
-    pending_tranches = state.unfilled_reached_levels(drawdown)
-    if not pending_tranches:
-        deepest = min(lvl for lvl, _ in LADDER_TRANCHES if drawdown <= lvl)
-        return DecisionAction(
-            state.symbol,
-            "WAIT",
-            levels=[deepest],
-            reason=f"Filled{topup_tag}",
-        )
-
-    if state.available_balance <= EPS:
-        return DecisionAction(
-            state.symbol,
-            "WAIT",
-            levels=[lvl for lvl, _ in pending_tranches],
-            reason=f"No balance{topup_tag}",
-        )
-
-    total_pct = sum(pct for _, pct in pending_tranches)
-    raw_buy_amount = state.cycle_base_allocation * total_pct
-    buy_amount = min(state.available_balance, raw_buy_amount)
-
-    exec_price = low_ref if price_mode == "intraday" else close_price
-    shares = buy_amount / exec_price
-    levels_str = "+".join(f"{lvl:.0%}" for lvl, _ in pending_tranches)
-
-    if execute:
-        total_cost_before = state.avg_cost * state.shares
-        state.shares += shares
-        state.purchased_amount += buy_amount
-        rem = state.available_balance - buy_amount
-        state.available_balance = 0.0 if rem < EPS else rem
-        state.avg_cost = (
-            (total_cost_before + buy_amount) / state.shares if state.shares else 0.0
-        )
-        for lvl, _ in pending_tranches:
-            state.filled_levels[lvl] = True
-
-    reason = f"{levels_str} ({total_pct:.0%}){topup_tag}"
-    return DecisionAction(
-        state.symbol,
-        "BUY",
-        levels=[lvl for lvl, _ in pending_tranches],
-        amount=buy_amount,
-        shares_bought=shares,
-        reason=reason,
-    )
+def is_numeric_ticker(symbol: str) -> bool:
+    """True for numeric exchange codes such as BOM:506854 or 506854."""
+    code = extract_ticker_code(symbol)
+    return bool(code) and code.isdigit()
 
 
 def normalize_yahoo_symbol(symbol: str) -> str:
@@ -261,16 +155,23 @@ def to_google_finance_path(symbol: str) -> Optional[str]:
         return f"{sym[:-3]}:NSE"
     if sym.endswith(".BO"):
         return f"{sym[:-3]}:BOM"
+    if sym.isdigit():
+        return f"{sym}:BOM"
     return None
 
 
 def fetch_google_finance_latest_price(symbol: str, timeout: float = 8.0) -> Optional[float]:
-    """Best-effort fallback for current price only (no historical OHLC ladder)."""
+    """Best-effort Google Finance spot quote lookup (no historical OHLC bars)."""
     gf_ticker = to_google_finance_path(symbol)
     if not gf_ticker:
         return None
     url = f"https://www.google.com/finance/quote/{gf_ticker}"
-    headers = {"User-Agent": "Mozilla/5.0"}
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        )
+    }
     try:
         resp = requests.get(url, headers=headers, timeout=timeout)
         if resp.status_code != 200:
@@ -300,18 +201,59 @@ def _extract_col(df, col_name: str):
     return col
 
 
-def fetch_ohlc_series(
+def _download_candidate(candidate: str, fetch_start: str, auto_adjust: bool):
+    for attempt in range(2):
+        try:
+            df = yf.download(
+                candidate,
+                start=fetch_start,
+                auto_adjust=auto_adjust,
+                progress=False,
+                threads=False,
+            )
+            if df is not None and not df.empty:
+                return df, "yfinance_download"
+        except Exception:
+            pass
+        time.sleep(0.4 * (attempt + 1))
+
+    try:
+        hist = yf.Ticker(candidate).history(start=fetch_start, auto_adjust=auto_adjust)
+        if hist is not None and not hist.empty:
+            return hist, "yfinance_history"
+    except Exception:
+        pass
+
+    return None, "none"
+
+
+def fetch_ohlc_series_with_fallback(
     symbol: str,
     start_date: datetime,
     lookback_days: int = DEFAULT_LOOKBACK_DAYS,
     auto_adjust: bool = True,
-) -> List[Tuple[datetime, float, float, float]]:
-    """Fetch daily OHLC from yfinance (trying alternate Indian suffix), with GF quote fallback error."""
-    fetch_start = (start_date - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    spot_as_single_bar: bool = False,
+) -> MarketFetchResult:
+    """Use Google Finance spot lookup first for numeric codes; use yfinance for OHLC history."""
+    if is_numeric_ticker(symbol):
+        gf_price = fetch_google_finance_latest_price(symbol)
+        if gf_price is not None and gf_price > 0:
+            series = (
+                [(datetime.now().replace(tzinfo=None), gf_price, gf_price, gf_price)]
+                if spot_as_single_bar
+                else []
+            )
+            return MarketFetchResult(
+                series=series,
+                source="google_spot_only",
+                spot_price=gf_price,
+                warning=f"Google Finance spot {gf_price:,.2f} (no historical OHLC bars)",
+            )
 
+    fetch_start = (start_date - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
     for candidate in _candidate_yahoo_symbols(symbol):
-        df = yf.download(candidate, start=fetch_start, auto_adjust=auto_adjust, progress=False)
-        if df is None or df.empty:
+        df, source = _download_candidate(candidate, fetch_start, auto_adjust)
+        if df is None:
             continue
 
         high_s = _extract_col(df, "High")
@@ -329,83 +271,70 @@ def fetch_ohlc_series(
                 series.append((ts.to_pydatetime().replace(tzinfo=None), hi, lo, cl))
 
         if series:
-            return series
+            return MarketFetchResult(series=series, source=source)
 
     gf_price = fetch_google_finance_latest_price(symbol)
-    if gf_price is not None:
-        raise ValueError(
-            f"Google Finance shows quote {gf_price:.2f} for '{symbol}', "
-            "but no historical OHLC series is available via Yahoo."
+    if gf_price is not None and gf_price > 0:
+        series = (
+            [(datetime.now().replace(tzinfo=None), gf_price, gf_price, gf_price)]
+            if spot_as_single_bar
+            else []
         )
-    raise ValueError(f"No market data returned for symbol '{symbol}'.")
-
-
-def format_log_table(
-    records: List[
-        Tuple[str, float, float, str, float, float, float, float, float, float, float, float, str]
-    ]
-) -> str:
-    headers = [
-        "Date",
-        "Close",
-        "ATH",
-        "UnitsBought",
-        "NewInvestment",
-        "BaseAllocation",
-        "InvestedAmount",
-        "RemainAmount",
-        "CurrentValue",
-        "UnrealizedP&L",
-        "P&L%",
-        "Reason",
-    ]
-    rows = [
-        [
-            dt_str,
-            f"{cl:,.2f}",
-            f"{ath:,.2f}",
-            f"{units:,.4f}" if action == "BUY" else "-",
-            f"{new_inv:,.2f}" if action == "BUY" else "-",
-            f"{base:,.2f}",
-            f"{invested:,.2f}",
-            f"{remain:,.2f}",
-            f"{curr_val:,.2f}",
-            f"{pnl:,.2f}",
-            f"{pnl_pct:+.2f}%" if invested > EPS else "-",
-            reason,
-        ]
-        for (
-            dt_str,
-            cl,
-            ath,
-            action,
-            units,
-            new_inv,
-            base,
-            invested,
-            remain,
-            curr_val,
-            pnl,
-            pnl_pct,
-            reason,
-        ) in records
-    ]
-    widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
-    aligns = ["l", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r", "l"]
-
-    def fmt_row(vals: List[str]) -> str:
-        parts = [
-            v.rjust(w) if a == "r" else v.ljust(w)
-            for v, w, a in zip(vals, widths, aligns)
-        ]
-        return "| " + " | ".join(parts) + " |"
-
-    sep = (
-        "| "
-        + " | ".join(
-            ("-" * max(1, w - 1) + ":" if a == "r" else "-" * w)
-            for w, a in zip(widths, aligns)
+        return MarketFetchResult(
+            series=series,
+            source="google_spot_only",
+            spot_price=gf_price,
+            warning=f"Google Finance spot {gf_price:,.2f} (no historical OHLC bars)",
         )
-        + " |"
+
+    return MarketFetchResult(
+        series=[],
+        source="none",
+        warning=f"No market data returned for symbol '{symbol}'.",
     )
-    return "\n".join([fmt_row(headers), sep, *(fmt_row(r) for r in rows)])
+
+
+def fetch_ohlc_series(
+    symbol: str,
+    start_date: datetime,
+    lookback_days: int = DEFAULT_LOOKBACK_DAYS,
+    auto_adjust: bool = True,
+) -> List[Tuple[datetime, float, float, float]]:
+    """Backward-compatible wrapper returning daily OHLC bars or raising ValueError."""
+    res = fetch_ohlc_series_with_fallback(symbol, start_date, lookback_days, auto_adjust)
+    if not res.series:
+        raise ValueError(res.warning or f"No market data returned for symbol '{symbol}'.")
+    return res.series
+
+
+def evaluate_and_execute(
+    state: StockState,
+    close_price: float,
+    high_price: Optional[float] = None,
+    low_price: Optional[float] = None,
+    price_mode: str = "intraday",
+    max_days_since_ath: int = 100,
+    days_elapsed: int = 1,
+    topup_amount: float = TOPUP_AMOUNT,
+    execute: bool = True,
+) -> DecisionAction:
+    if close_price <= 0:
+        return DecisionAction(state.symbol, "WAIT", reason="Invalid price")
+
+    if not state.passed_screen:
+        return DecisionAction(state.symbol, "WAIT", reason="Failed screen")
+
+    ath_ref = (
+        high_price
+        if (price_mode == "intraday" and high_price and high_price > 0)
+        else close_price
+    )
+    low_ref = (
+        low_price
+        if (price_mode == "intraday" and low_price and low_price > 0)
+        else close_price
+    )
+
+    if ath_ref > state.ath:
+        if execute:
+            state.reset_for
