@@ -19,6 +19,7 @@ class StockState:
     invested: float = 0.0
     shares: int = 0
     raised_at: float = 0.0       # invested amount when the base was last raised
+    raises: int = 0              # number of base top-ups done so far
     filled: set = field(default_factory=set)
     partial: dict = field(default_factory=dict)   # rung level -> amount already spent on a part-filled rung
 
@@ -59,6 +60,7 @@ class StockState:
             return False
         self.allocation = new_alloc
         self.raised_at = self.invested
+        self.raises += 1
         self._rebase(cfg)
         return True
 
@@ -95,11 +97,13 @@ def step(state: StockState, bar: Bar, cfg: Config, spend_cap: float = math.inf) 
     """
     high, low = (bar.high, bar.low) if cfg.price_mode == "intraday" else (bar.close, bar.close)
 
-    # 100% gain on the invested amount -> raise the base allocation (once per invested amount)
+    # 1st top-up at a 100% gain on the invested amount, later top-ups only at a 200% gain
+    # (once per invested amount)
     tag = ""
-    if state.invested > state.raised_at + EPS and state.value(bar.close) >= 2 * state.invested:
+    gain = cfg.first_raise_gain if state.raises == 0 else cfg.next_raise_gain
+    if state.invested > state.raised_at + EPS and state.value(bar.close) >= (1 + gain) * state.invested:
         if state.raise_base(cfg):
-            tag = f" | 100% gain: base -> {state.allocation:,.0f}"
+            tag = f" | {gain:.0%} gain: base -> {state.allocation:,.0f}"
 
     if high > state.ath:
         state.new_ath(high, bar.date, cfg)

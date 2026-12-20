@@ -30,6 +30,8 @@ class Config:
     # (drawdown from ATH, fraction of cycle base allocation to buy at that rung)
     ladder: tuple[tuple[float, float], ...] = LADDER_PRESETS[DEFAULT_LADDER]
     # (drawdown from ATH, fraction of cycle base allocation to buy at that rung); see LADDER_PRESETS
+    first_raise_gain: float = 1.0       # 1st base top-up when value >= (1 + this) x invested (100% gain)
+    next_raise_gain: float = 2.0        # 2nd and later top-ups need this gain (200% gain => value >= 3x invested)
     max_allocation_multiple: float = 3.0  # base allocation can grow to at most 3x the original
     max_days_since_ath: int = 100       # stop buying if stalled this long below ATH
     stall_requires_position: bool = False # True: the stall pause only applies once something is bought
