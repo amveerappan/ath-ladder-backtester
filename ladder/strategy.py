@@ -52,10 +52,10 @@ class StockState:
         self._rebase(cfg)
 
     def raise_base(self, cfg: Config) -> bool:
-        """100% gain: new base = old base + invested, never above N x the original base
+        """Top-up: new base = original base + invested so far, never above N x the original base
         (e.g. 50,000 -> at most 1,50,000; 1,00,000 -> at most 3,00,000), in any number of steps."""
         cap = self.original_allocation * cfg.max_allocation_multiple
-        new_alloc = min(self.allocation + self.invested, cap)
+        new_alloc = min(self.original_allocation + self.invested, cap)
         if new_alloc <= self.allocation + EPS:
             return False
         self.allocation = new_alloc
