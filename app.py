@@ -12,7 +12,7 @@ from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ct
 from ladder.backtest import Summary, run_portfolio
 from ladder.charts import investment_figure, pie_figure, price_figure
 from ladder.config import DEFAULT_LADDER, EPS, LADDER_PRESETS, Config, ladder_label
-from ladder.data import fetch_bars
+from ladder.data import IST, fetch_bars, market_is_open, price_freshness_key
 from ladder.metrics import xirr
 from ladder.symbols import load_symbols
 from ladder.grid import show_table
@@ -70,7 +70,7 @@ with st.form("backtest_form"):
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def cached_bars(symbol: str, start_iso: str, lookback_days: int, auto_adjust: bool):
+def cached_bars(symbol: str, start_iso: str, lookback_days: int, auto_adjust: bool, freshness: str = ""):
     """Cached on the data-affecting settings only, so changing e.g. Max Days never re-downloads."""
     cfg = replace(Config(), lookback_days=lookback_days, auto_adjust=auto_adjust)
     return fetch_bars(symbol, datetime.fromisoformat(start_iso) if start_iso else datetime.min, cfg)
@@ -108,11 +108,12 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
             st.stop()
 
     ctx = get_script_run_ctx()
+    freshness = price_freshness_key()      # refetch every minute in market hours so the last bar = live CMP
     key_start = start.isoformat() if cfg.lookback_days > 0 else ""    # full history doesn't depend on start
 
     def fetch(sym: str):
         add_script_run_ctx(threading.current_thread(), ctx)          # lets cached calls run in worker threads
-        return cached_bars(sym, key_start, cfg.lookback_days, cfg.auto_adjust)
+        return cached_bars(sym, key_start, cfg.lookback_days, cfg.auto_adjust, freshness)
 
     errors: list[str] = []
     data: dict = {}
@@ -214,15 +215,16 @@ def render(res: dict):
     invested = sum(s.invested for s in summaries)
     value = sum(s.value for s in summaries)
     pnl_pct = (value - invested) / invested * 100.0 if invested > EPS else 0.0
-    capital = sum(s.balance for s in summaries)
-    roc_pct = (value - invested) / capital * 100.0 if capital > EPS else 0.0
     label = res["raw"] if single else f"ALL ({len(summaries)}/{len(symbols)} stocks)"
     as_of = max(s.last_bar for s in summaries)
     overall_xirr = xirr([f for x in summaries for f in x.flows])
     st.success(f"**{label}** | As of **{as_of:%d-%m-%Y}** | Invested: **{inr(invested)}** | "
                f"Current Value: **{inr(value)}** | Profit % (on invested): **{pnl_pct:+.2f}%** | "
-               f"Return on capital: **{roc_pct:+.2f}%** | Ladder: **{res.get('ladder_name', DEFAULT_LADDER)}** | "
+               f"Ladder: **{res.get('ladder_name', DEFAULT_LADDER)}** | "
                f"XIRR: **{fmt_xirr(overall_xirr)}**")
+
+    st.caption(f"CMP/Close: live market price as of {datetime.now(IST):%H:%M} IST (Yahoo quotes can lag a few minutes)."
+               if market_is_open() else "CMP/Close: market closed, showing the latest close.")
 
     late = [s for s in summaries if (s.first_bar - res["start"]).days > 7]
     if late:
