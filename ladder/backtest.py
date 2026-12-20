@@ -4,6 +4,7 @@ from datetime import datetime
 
 from .config import Config
 from .data import Bar
+from .metrics import xirr
 from .strategy import StockState, step
 
 
@@ -23,6 +24,8 @@ class Summary:
     value: float
     pnl: float
     pnl_pct: float
+    xirr: float | None                      # annualised %, None if undefined
+    flows: list                             # (date, cash flow): buys negative, final value positive
 
 
 def run_backtest(
@@ -48,6 +51,7 @@ def run_backtest(
     state = StockState.start(symbol, balance, initial_ath)
     rows: list[dict] = []
     trades = 0
+    flows: list[tuple[datetime, float]] = []
     prev = None
 
     for bar in window:
@@ -55,6 +59,8 @@ def run_backtest(
         prev = bar.date
         d = step(state, bar, days, cfg)
         trades += d.action == "BUY"
+        if d.action == "BUY":
+            flows.append((bar.date, -d.amount))
         rows.append({
             "Stock": symbol,
             "Date": bar.date.date(),
@@ -73,6 +79,7 @@ def run_backtest(
         })
 
     last = window[-1]
+    flows.append((last.date, state.value(last.close)))
     summary = Summary(
         symbol=symbol,
         yahoo_symbol=yahoo_symbol,
@@ -88,5 +95,7 @@ def run_backtest(
         value=state.value(last.close),
         pnl=state.pnl(last.close),
         pnl_pct=state.pnl_pct(last.close),
+        xirr=xirr(flows) if state.invested > 0 else None,
+        flows=flows,
     )
     return rows, summary
