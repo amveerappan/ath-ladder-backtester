@@ -13,8 +13,8 @@ from ladder.symbols import load_symbols
 
 STOCKS_FILE = Path(__file__).parent / "okstocks.txt"
 
-st.set_page_config(page_title="ATH Drawdown Ladder Backtester", layout="wide")
-st.title("ATH Drawdown Ladder Backtester")
+st.set_page_config(page_title="OK Soldier ATH BackTester", layout="wide")
+st.title("OK Soldier ATH BackTester")
 st.caption("Enter an Indian (NSE/BSE) or global ticker, or **ALL** to run every stock in `okstocks.txt`.")
 
 with st.form("backtest_form"):
