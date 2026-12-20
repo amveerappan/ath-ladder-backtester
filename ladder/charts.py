@@ -1,4 +1,5 @@
 """Plotly figures for one stock's backtest (no Streamlit dependency)."""
+import pandas as pd
 import plotly.graph_objects as go
 
 from .backtest import Summary
@@ -64,5 +65,47 @@ def price_figure(symbol: str, rows: list[dict]) -> go.Figure:
         height=360, margin=dict(t=50, b=60, l=10, r=10), hovermode="closest",
         legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0),
         yaxis=dict(title="Price"),
+    )
+    return fig
+
+
+def investment_figure(rows: list[dict], freq: str, title: str) -> go.Figure | None:
+    """Bar chart of money invested per day or month (+ cumulative line).
+
+    `rows` are backtest rows (one stock, or all stocks to get the sum). `freq` is "Day" or "Month".
+    Returns None when there are no buys.
+    """
+    buys = [r for r in rows if r["Action"] == "BUY"]
+    if not buys:
+        return None
+
+    df = pd.DataFrame(buys)
+    df["Date"] = pd.to_datetime(df["Date"])
+    df["Period"] = df["Date"].dt.to_period("M").dt.to_timestamp() if freq == "Month" else df["Date"].dt.normalize()
+    g = (df.groupby("Period")
+           .agg(Amount=("NewInvestment", "sum"), Buys=("NewInvestment", "size"),
+                Stocks=("Stock", "nunique"), Units=("UnitsBought", "sum"))
+           .sort_index())
+    g["Cumulative"] = g["Amount"].cumsum()
+    fmt = "%b %Y" if freq == "Month" else "%d-%b-%Y"
+
+    fig = go.Figure()
+    fig.add_bar(
+        x=g.index, y=g["Amount"], name=f"Invested ({freq.lower()})", marker_color=BLUE,
+        customdata=g[["Buys", "Stocks", "Units", "Cumulative"]].to_numpy(),
+        hovertemplate=("%{x|" + fmt + "}<br>Invested %{y:,.0f}<br>Buys %{customdata[0]} | "
+                       "Stocks %{customdata[1]} | Units %{customdata[2]:,.0f}"
+                       "<br>Cumulative %{customdata[3]:,.0f}<extra></extra>"),
+    )
+    fig.add_scatter(x=g.index, y=g["Cumulative"], name="Cumulative invested", mode="lines+markers",
+                    yaxis="y2", line=dict(color=AMBER, width=2), marker=dict(size=5),
+                    hovertemplate="Cumulative %{y:,.0f}<extra></extra>")
+    fig.update_layout(
+        title=title, height=420, margin=dict(t=60, b=60, l=10, r=10), bargap=0.25,
+        hovermode="x unified" if freq == "Month" else "closest",
+        legend=dict(orientation="h", yanchor="top", y=-0.15, xanchor="left", x=0),
+        yaxis=dict(title="Invested per " + freq.lower()),
+        yaxis2=dict(title="Cumulative", overlaying="y", side="right", showgrid=False),
+        xaxis=dict(type="date", tickformat="%b %Y" if freq == "Month" else "%d-%b"),
     )
     return fig
