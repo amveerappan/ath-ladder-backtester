@@ -2,6 +2,8 @@
 
 Uses streamlit-aggrid (AG Grid). If it is not installed, falls back to a plain styled st.dataframe.
 """
+import json
+
 import pandas as pd
 import streamlit as st
 
@@ -56,7 +58,7 @@ def _number_formatter(decimals: int, signed: bool, percent: bool):
 
 
 def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str = "grid",
-               sort_col: str | None = None, ascending: bool = True, hint: bool = True) -> None:
+               sort_col: str | None = None, ascending: bool = True) -> None:
     """Render `df` as an interactive grid (or a styled dataframe if AG Grid is unavailable)."""
     if sort_col:
         df = df.sort_values(sort_col, ascending=ascending, kind="mergesort", na_position="last")
@@ -64,8 +66,6 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         st.dataframe(style(df, formats, colored), width="stretch", hide_index=True)
         return
 
-    if hint:
-        st.caption("↕ Tap a column heading to sort (tap again to reverse). Scroll sideways for more columns.")
     df = df.reset_index(drop=True).copy()
     if "Date" in df.columns:
         df["Date"] = df["Date"].astype(str)          # ISO strings sort correctly; shown as DD-MM-YYYY
@@ -73,7 +73,7 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
     gb = GridOptionsBuilder.from_dataframe(df)
     # unSortIcon: show a faint up/down arrow on every header so sortable columns are obvious
     gb.configure_default_column(filter=False, sortable=True, resizable=True, unSortIcon=True,
-                                suppressMenu=True, suppressHeaderMenuButton=True, minWidth=105, flex=1)
+                                suppressMenu=True, suppressHeaderMenuButton=True, minWidth=60)
     for col in df.columns:
         kind = formats.get(col)
         if kind in NUMBER_KINDS:
@@ -84,7 +84,7 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         if col in colored:
             gb.configure_column(col, cellStyle=SIGN_COLOR)
     if "Reason" in df.columns:
-        gb.configure_column("Reason", flex=3, minWidth=260, wrapText=True, autoHeight=True,
+        gb.configure_column("Reason", width=320, wrapText=True, autoHeight=True,
                             cellStyle=JsCode("function(p){ return {whiteSpace: 'normal', lineHeight: '1.4', "
                                              "paddingTop: '6px', paddingBottom: '6px'}; }"))   # wrap long text
     if sort_col:
@@ -92,8 +92,15 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
     gb.configure_column(df.columns[0], cellStyle=JsCode(
         "function(p){ return {fontWeight: '600'}; }") if df.columns[0] not in colored else SIGN_COLOR)
     if len(df.columns) > 5:                  # keep the first column visible while scrolling sideways (mobile)
-        gb.configure_column(df.columns[0], pinned="left", flex=0, width=140)
-    gb.configure_grid_options(getRowStyle=ZEBRA, animateRows=True, rowHeight=38, headerHeight=44)
+        gb.configure_column(df.columns[0], pinned="left")
+    # size every column to its widest content (header included); "Reason" is long wrapped text, so it keeps a fixed width
+    fit_cols = [c for c in df.columns if c != "Reason"]
+    auto_size = JsCode(f"""function(params) {{
+        var api = params.columnApi || params.api;
+        api.autoSizeColumns({json.dumps(fit_cols)}, false);
+    }}""")
+    gb.configure_grid_options(getRowStyle=ZEBRA, animateRows=True, rowHeight=38, headerHeight=44,
+                              onFirstDataRendered=auto_size)
 
     AgGrid(
         df,
@@ -103,7 +110,7 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         theme="streamlit",
         custom_css=HEADER_CSS,
         update_on=[],                        # sorting/filtering stays in the browser, no app rerun
-        fit_columns_on_grid_load=True,
+        fit_columns_on_grid_load=False,
         show_download_button=False,
         key=key,
     )
