@@ -11,7 +11,7 @@ from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ct
 
 from ladder.backtest import Summary, run_portfolio
 from ladder.charts import investment_figure, pie_figure, price_figure
-from ladder.config import DEFAULT_LADDER, EPS, LADDER_PRESETS, Config, ladder_label
+from ladder.config import DEFAULT_LADDER, EPS, LADDER_PRESETS, Config
 from ladder.data import IST, fetch_bars, market_is_open, price_freshness_key
 from ladder.metrics import xirr
 from ladder.symbols import load_symbols
@@ -49,9 +49,6 @@ with st.form("backtest_form"):
         a1, a2 = st.columns(2)
         balance = a1.number_input("Initial Balance (per stock)", min_value=1000.0, value=100_000.0, step=5000.0)
         max_days = a2.number_input("Max Days below ATH", min_value=1, value=100, step=5)
-        ladder_name = st.selectbox(
-            "Drawdown buy ladder (drop from ATH : % of base bought)", list(LADDER_PRESETS),
-            index=list(LADDER_PRESETS).index(DEFAULT_LADDER), format_func=ladder_label)
         monthly_limit = st.number_input(
             "Max investment per month (all stocks together)", min_value=0.0, value=None, step=100_000.0,
             placeholder="Default: 100 × base amount",
@@ -83,7 +80,7 @@ def fmt_xirr(v: float | None) -> str:
 # ------------------------------------------------------------------ run
 def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
             monthly_limit: float | None, stock_limit: float | None, show_all: bool, show_charts: bool,
-            ladder_name: str = DEFAULT_LADDER, strict_stall: bool = True) -> dict:
+            strict_stall: bool = True) -> dict:
     """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
     if not raw:
         st.error("Please enter a ticker (e.g. NSE:APOLLO) or ALL.")
@@ -94,7 +91,7 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
 
     start = datetime.combine(start_date, datetime.min.time())
     end = datetime.combine(end_date, datetime.min.time())
-    cfg = replace(Config(), max_days_since_ath=max_days, ladder=LADDER_PRESETS[ladder_name],
+    cfg = replace(Config(), max_days_since_ath=max_days, ladder=LADDER_PRESETS[DEFAULT_LADDER],
                   stall_requires_position=not strict_stall)
     symbols = [raw]
     if raw == "ALL":
@@ -136,7 +133,7 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
         st.stop()
 
     return dict(raw=raw, symbols=symbols, start=start, summaries=summaries, all_rows=all_rows,
-                errors=errors, show_all=show_all, show_charts=show_charts, portfolio=info, ladder_name=ladder_name)
+                errors=errors, show_all=show_all, show_charts=show_charts, portfolio=info)
 
 
 # --------------------------------------------------------------- render
@@ -202,7 +199,7 @@ def draw_investments(all_rows: list[dict], symbols: list[str], single: bool, inf
     tbl["Period"] = tbl["Period"].dt.strftime("%b %Y" if freq == "Month" else "%d-%m-%Y")
     tbl = tbl.rename(columns={"Period": freq})
     banner(f"{freq}-wise investment detail")
-    show_table(tbl, {"Buys": "inr0", "Units": "inr0", "Invested": "inr2"}, key=f"inv_tbl_{pick}_{freq}", hint=False)
+    show_table(tbl, {"Buys": "inr0", "Units": "inr0", "Invested": "inr2"}, key=f"inv_tbl_{pick}_{freq}")
 
 
 def render(res: dict):
@@ -220,7 +217,6 @@ def render(res: dict):
     overall_xirr = xirr([f for x in summaries for f in x.flows])
     st.success(f"**{label}** | As of **{as_of:%d-%m-%Y}** | Invested: **{inr(invested)}** | "
                f"Current Value: **{inr(value)}** | Profit % (on invested): **{pnl_pct:+.2f}%** | "
-               f"Ladder: **{res.get('ladder_name', DEFAULT_LADDER)}** | "
                f"XIRR: **{fmt_xirr(overall_xirr)}**")
 
     st.caption(f"CMP/Close: live market price as of {datetime.now(IST):%H:%M} IST (Yahoo quotes can lag a few minutes)."
@@ -258,12 +254,7 @@ def render(res: dict):
         draw_investments(all_rows, symbols, single=False, info=res['portfolio'])
     with tab_sum:
         banner("Per-stock summary")
-        show_idle = st.checkbox("Show stocks with no trades", value=False, key="show_idle")
-        shown = ranked if show_idle else [x for x in ranked if x.trades > 0]
-        hidden = len(ranked) - len(shown)
-        if hidden:
-            st.caption(f"{hidden} stock(s) with no trades hidden (never reached a buy rung, "
-                       f"or paused by 'Max Days below ATH'). Tick the box above to list them.")
+        shown = [x for x in ranked if x.trades > 0]
         if shown:
             show_table(summary_frame(shown), SUMMARY_FORMATS, SUMMARY_COLORED, "summary",
                        sort_col="% of Value", ascending=False)
@@ -276,7 +267,7 @@ def render(res: dict):
                 show_table(rank_buckets(summaries, attr, label),
                            {label: "inr0", f"% of {label}": "pct1"},
                            colored=[label] if attr == "pnl" else (),
-                           key=f"buckets_{attr}", hint=False)
+                           key=f"buckets_{attr}")
         st.caption("Profit share is of net profit, so it can pass 100% when other stocks make a loss.")
     with tab_trades:
         banner("Trades")
@@ -303,7 +294,7 @@ if run_btn:
         symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
         float(monthly_limit) if monthly_limit else None,
         float(stock_limit) if stock_limit else None, bool(show_all), bool(show_charts),
-        ladder_name=ladder_name, strict_stall=bool(strict_stall),
+        strict_stall=bool(strict_stall),
     )
 if "result" in st.session_state:
     render(st.session_state["result"])
