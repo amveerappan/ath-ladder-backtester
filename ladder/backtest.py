@@ -30,12 +30,16 @@ def run_backtest(
     yahoo_symbol: str,
     bars: list[Bar],
     start: datetime,
+    end: datetime,
     balance: float,
     cfg: Config,
 ) -> tuple[list[dict], Summary]:
-    window = [b for b in bars if b.date >= start]
+    window = [b for b in bars if start <= b.date <= end]
     if not window:
-        raise ValueError(f"No trading data on/after {start:%d-%m-%Y} (latest bar {bars[-1].date:%d-%m-%Y}).")
+        raise ValueError(
+            f"No trading data between {start:%d-%m-%Y} and {end:%d-%m-%Y} "
+            f"(data available {bars[0].date:%d-%m-%Y} to {bars[-1].date:%d-%m-%Y})."
+        )
 
     peak = (lambda b: b.high) if cfg.price_mode == "intraday" else (lambda b: b.close)
     prior = [peak(b) for b in bars if b.date < start]
