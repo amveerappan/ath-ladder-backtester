@@ -166,28 +166,53 @@ def to_google_finance_path(symbol: str) -> Optional[str]:
     return None
 
 
-def fetch_google_finance_latest_price(symbol: str, timeout: float = 8.0) -> Optional[float]:
+def _parse_google_finance_price(html: str) -> Optional[float]:
+    """Extract spot price from Google Finance HTML across known markup/script variants."""
+    m = re.search(r'data-last-price="([0-9,]+(?:\.[0-9]+)?)"', html)
+    if m:
+        return float(m.group(1).replace(",", ""))
+
+    m = re.search(
+        r'class="[^"]*YMlKec fxKbKc[^"]*"[^>]*>(?:₹|Rs\.?|INR\s*)?([0-9,]+(?:\.[0-9]+)?)',
+        html,
+    )
+    if m:
+        return float(m.group(1).replace(",", ""))
+
+    for pat in (
+        r'\["[^"]+":\s*\[([0-9]+(?:\.[0-9]+)?),',
+        r'"price"\s*:\s*\{[^}]*"amount"\s*:\s*"?([0-9,]+(?:\.[0-9]+)?)"?',
+    ):
+        m = re.search(pat, html)
+        if m:
+            val = float(m.group(1).replace(",", ""))
+            if val > 0:
+                return val
+
+    return None
+
+
+def fetch_google_finance_latest_price(symbol: str, timeout: float = 10.0) -> Optional[float]:
     """Best-effort Google Finance spot quote lookup (no historical OHLC bars)."""
     gf_ticker = to_google_finance_path(symbol)
     if not gf_ticker:
         return None
+
     url = f"https://www.google.com/finance/quote/{gf_ticker}"
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        )
+        ),
+        "Accept-Language": "en-US,en;q=0.9",
     }
     try:
-        resp = requests.get(url, headers=headers, timeout=timeout)
+        resp = requests.get(url, headers=headers, params={"hl": "en"}, timeout=timeout)
         if resp.status_code != 200:
             return None
-        match = re.search(r'data-last-price="([0-9.]+)"', resp.text)
-        if match:
-            return float(match.group(1))
+        return _parse_google_finance_price(resp.text)
     except Exception:
         return None
-    return None
 
 
 def _candidate_yahoo_symbols(symbol: str) -> List[str]:
