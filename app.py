@@ -60,6 +60,10 @@ with st.form("backtest_form"):
             "Max investment per stock per month (optional)", min_value=0.0, value=None, step=5_000.0,
             placeholder="Default: no limit",
             help="Once a stock has taken this much in a calendar month, the rest of its buys wait for next month.")
+        strict_stall = st.checkbox(
+            "Apply 'Max Days below ATH' to the first buy too", value=True,
+            help="On: no buy at all (including the first entry) while the stock is more than Max Days below its ATH. "
+                 "Off: the very first entry is always allowed; the limit only pauses later buys.")
         show_all = st.checkbox("Show all rows (not just buys)", value=False)
         show_charts = st.checkbox("Show charts", value=True)
     run_btn = st.form_submit_button("Run Backtest", type="primary")
@@ -79,7 +83,7 @@ def fmt_xirr(v: float | None) -> str:
 # ------------------------------------------------------------------ run
 def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
             monthly_limit: float | None, stock_limit: float | None, show_all: bool, show_charts: bool,
-            ladder_name: str = DEFAULT_LADDER) -> dict:
+            ladder_name: str = DEFAULT_LADDER, strict_stall: bool = True) -> dict:
     """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
     if not raw:
         st.error("Please enter a ticker (e.g. NSE:APOLLO) or ALL.")
@@ -90,7 +94,8 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
 
     start = datetime.combine(start_date, datetime.min.time())
     end = datetime.combine(end_date, datetime.min.time())
-    cfg = replace(Config(), max_days_since_ath=max_days, ladder=LADDER_PRESETS[ladder_name])
+    cfg = replace(Config(), max_days_since_ath=max_days, ladder=LADDER_PRESETS[ladder_name],
+                  stall_requires_position=not strict_stall)
     symbols = [raw]
     if raw == "ALL":
         try:
@@ -287,7 +292,7 @@ if run_btn:
         symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
         float(monthly_limit) if monthly_limit else None,
         float(stock_limit) if stock_limit else None, bool(show_all), bool(show_charts),
-        ladder_name=ladder_name,
+        ladder_name=ladder_name, strict_stall=bool(strict_stall),
     )
 if "result" in st.session_state:
     render(st.session_state["result"])
