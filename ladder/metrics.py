@@ -1,18 +1,20 @@
 """Return metrics."""
 from datetime import datetime
 
+MIN_SPAN_DAYS = 30        # shorter windows annualise into meaningless numbers
+
 
 def xirr(flows: list[tuple[datetime, float]]) -> float | None:
     """Annualised return in % for dated cash flows (buys negative, final value positive).
 
-    Returns None when undefined (no buys, no value, or everything on one day).
+    Returns None when undefined (no buys, no value, or a span under MIN_SPAN_DAYS).
     """
     flows = sorted(flows)
     if len(flows) < 2 or not any(a < 0 for _, a in flows) or not any(a > 0 for _, a in flows):
         return None
     t0 = flows[0][0]
     pts = [((d - t0).days / 365.0, a) for d, a in flows]
-    if pts[-1][0] <= 0:
+    if pts[-1][0] * 365.0 < MIN_SPAN_DAYS:
         return None
 
     def npv(rate: float) -> float:

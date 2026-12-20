@@ -17,7 +17,7 @@ class StockState:
     invested: float = 0.0
     shares: int = 0
     days_since_ath: int = 0
-    gain_armed: bool = True      # True = a fresh crossing of +100% may raise the base
+    raised_at: float = 0.0       # invested amount when the base was last raised
     filled: set = field(default_factory=set)
 
     @classmethod
@@ -51,6 +51,7 @@ class StockState:
         if new_alloc <= self.allocation + EPS:
             return False
         self.allocation = new_alloc
+        self.raised_at = self.invested
         self._rebase(cfg)
         return True
 
@@ -63,22 +64,30 @@ class Decision:
     amount: float = 0.0
 
 
+def _fill_price(level: float, bar: Bar, ath: float, cfg: Config) -> float:
+    """Price at which the rung `level` is assumed to fill on this bar."""
+    if cfg.price_mode != "intraday":
+        return bar.close
+    if cfg.fill_mode == "low":
+        return bar.low
+    rung = ath * (1.0 + level)                       # price at which the rung triggers (>= bar.low)
+    px = min(rung, bar.open) if bar.open > 0 else rung   # gapped below the rung -> filled at the open
+    return max(px, bar.low)
+
+
 def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decision:
-    """Evaluate one bar and mutate `state` if a buy / reset happens."""
+    """Evaluate one bar and mutate `state` if a buy / reset happens.
+
+    Note: a bar's High and Low cannot be ordered within the day, so a bar that sets a new ATH is
+    treated as a reset only; any dip on that same bar is ignored (buying starts from the next bar).
+    """
     high, low = (bar.high, bar.low) if cfg.price_mode == "intraday" else (bar.close, bar.close)
 
-    # 100% gain on the invested amount -> raise the base allocation.
-    # Fires only when the gain CROSSES up to +100%. After firing it stays disarmed
-    # (new buys cannot re-trigger it) until the gain falls back below +100%.
+    # 100% gain on the invested amount -> raise the base allocation (once per invested amount)
     tag = ""
-    reached_100 = state.invested > EPS and state.value(bar.close) >= 2 * state.invested
-    if reached_100:
-        if state.gain_armed:
-            state.gain_armed = False
-            if state.raise_base(cfg):
-                tag = f" | 100% gain: base -> {state.allocation:,.0f}"
-    else:
-        state.gain_armed = True
+    if state.invested > state.raised_at + EPS and state.value(bar.close) >= 2 * state.invested:
+        if state.raise_base(cfg):
+            tag = f" | 100% gain: base -> {state.allocation:,.0f}"
 
     if high > state.ath:
         state.new_ath(high, cfg)
@@ -86,7 +95,8 @@ def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decisio
 
     state.days_since_ath += days_elapsed
 
-    if state.days_since_ath > cfg.max_days_since_ath and bar.close < state.ath:
+    stall_applies = state.invested > 0 or not cfg.stall_requires_position
+    if stall_applies and state.days_since_ath > cfg.max_days_since_ath and bar.close < state.ath:
         return Decision("STALLED", f"No new ATH for >{cfg.max_days_since_ath}d, buying paused{tag}")
 
     drawdown = (low - state.ath) / state.ath
@@ -99,17 +109,27 @@ def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decisio
     if state.cash <= EPS:
         return Decision("WAIT", f"No cash left{tag}")
 
-    total_pct = sum(pct for _, pct in pending)
-    budget = min(state.cash, state.cycle_base * total_pct)
-    shares = math.floor(budget / low)          # whole shares only
-    if shares < 1:
-        return Decision("WAIT", f"Budget {budget:,.0f} below 1 share{tag}")
+    cash, shares, cost, bought = state.cash, 0, 0.0, []
+    for lvl, pct in pending:                         # shallowest rung first, each at its own fill price
+        if cash <= EPS:
+            break
+        px = _fill_price(lvl, bar, state.ath, cfg)
+        n = math.floor(min(cash, state.cycle_base * pct) / px)     # whole shares only
+        if n < 1:
+            continue                                  # rung stays open, retried on a later bar
+        spend = n * px
+        shares += n
+        cost += spend
+        cash -= spend
+        bought.append((lvl, pct))
+    if not bought:
+        return Decision("WAIT", f"Budget below 1 share{tag}")
 
-    cost = shares * low
     state.shares += shares
     state.invested += cost
-    state.cash = 0.0 if state.cash - cost < EPS else state.cash - cost
-    state.filled.update(lvl for lvl, _ in pending)
+    state.cash = 0.0 if cash < EPS else cash
+    state.filled.update(lvl for lvl, _ in bought)
 
-    levels = "+".join(f"{lvl:.0%}" for lvl, _ in pending)
+    levels = "+".join(f"{lvl:.0%}" for lvl, _ in bought)
+    total_pct = sum(pct for _, pct in bought)
     return Decision("BUY", f"{levels} ({total_pct:.0%}){tag}", shares, cost)

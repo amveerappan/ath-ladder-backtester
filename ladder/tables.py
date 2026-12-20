@@ -36,7 +36,7 @@ def summary_frame(ranked: list[Summary]) -> pd.DataFrame:
             "Stock": x.symbol, "Close": x.last_close, "ATH": x.ath, "Trades": x.trades,
             "Units": x.shares, "Invested": x.invested, "Value": x.value,
             "% of Value": x.value / total * 100.0 if total > EPS else 0.0,
-            "P&L": x.pnl, "P&L %": x.pnl_pct,
+            "P&L": x.pnl, "P&L %": x.pnl_pct, "ROC %": x.roc_pct,
             "XIRR": x.xirr if x.xirr is not None else float("nan"),
         }
         for x in ranked
@@ -81,8 +81,8 @@ FORMATS = {
 }
 
 SUMMARY_FORMATS = {"Close": "inr1", "ATH": "inr1", "Trades": "inr0", "Units": "inr0", "Invested": "inr1",
-                   "Value": "inr0", "% of Value": "pct1", "P&L": "inr0", "P&L %": "spct1", "XIRR": "spct1"}
-SUMMARY_COLORED = ["P&L", "P&L %", "XIRR"]
+                   "Value": "inr0", "% of Value": "pct1", "P&L": "inr0", "P&L %": "spct1", "ROC %": "spct2", "XIRR": "spct1"}
+SUMMARY_COLORED = ["P&L", "P&L %", "ROC %", "XIRR"]
 
 TRADE_FORMATS = {"Date": "date", "Close": "inr2", "ATH": "inr2", "UnitsBought": "inr0", "NewInvestment": "inr2",
                  "BaseAllocation": "inr2", "InvestedAmount": "inr2", "RemainAmount": "inr2",

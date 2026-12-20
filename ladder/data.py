@@ -14,12 +14,15 @@ class Bar(NamedTuple):
     high: float
     low: float
     close: float
+    open: float = 0.0          # 0 / missing -> treated as the close
 
 
-def _history(yahoo_symbol: str, start: str, auto_adjust: bool, retries: int = 2):
+def _history(yahoo_symbol: str, start: str | None, auto_adjust: bool, retries: int = 2):
+    """Daily history from `start` (YYYY-MM-DD), or the full history when `start` is None."""
+    span = {"period": "max"} if start is None else {"start": start}
     for attempt in range(retries):
         try:
-            df = yf.Ticker(yahoo_symbol).history(start=start, auto_adjust=auto_adjust)
+            df = yf.Ticker(yahoo_symbol).history(auto_adjust=auto_adjust, **span)
             if df is not None and not df.empty:
                 return df
         except Exception:
@@ -30,19 +33,21 @@ def _history(yahoo_symbol: str, start: str, auto_adjust: bool, retries: int = 2)
 
 def _to_bars(df) -> list[Bar]:
     df = df.dropna(subset=["High", "Low", "Close"])
+    opens = df["Open"] if "Open" in df.columns else df["Close"]
     bars = []
-    for ts, hi, lo, cl in zip(df.index, df["High"], df["Low"], df["Close"]):
+    for ts, hi, lo, cl, op in zip(df.index, df["High"], df["Low"], df["Close"], opens):
         if cl <= 0:
             continue
         hi = max(hi, cl)
         lo = min(lo, cl) if lo > 0 else cl
-        bars.append(Bar(ts.to_pydatetime().replace(tzinfo=None), float(hi), float(lo), float(cl)))
+        op = cl if not (op == op and op > 0) else min(max(op, lo), hi)     # NaN/0 -> close; clamp to range
+        bars.append(Bar(ts.to_pydatetime().replace(tzinfo=None), float(hi), float(lo), float(cl), float(op)))
     return bars
 
 
 def fetch_bars(symbol: str, start: datetime, cfg: Config) -> tuple[str, list[Bar]]:
     """Return (yahoo_symbol_used, daily bars). Raises ValueError if nothing is found."""
-    fetch_start = (start - timedelta(days=cfg.lookback_days)).strftime("%Y-%m-%d")
+    fetch_start = None if cfg.lookback_days <= 0 else (start - timedelta(days=cfg.lookback_days)).strftime("%Y-%m-%d")
     tried = yahoo_candidates(symbol)
     for candidate in tried:
         df = _history(candidate, fetch_start, cfg.auto_adjust)

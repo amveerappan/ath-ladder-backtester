@@ -12,6 +12,8 @@ from .strategy import StockState, step
 class Summary:
     symbol: str
     yahoo_symbol: str
+    balance: float                          # capital allocated to this stock
+    roc_pct: float                          # P&L as % of that capital (not of the invested amount)
     first_bar: datetime
     last_bar: datetime
     last_close: float
@@ -45,14 +47,10 @@ def run_backtest(
         )
 
     peak = (lambda b: b.high) if cfg.price_mode == "intraday" else (lambda b: b.close)
-    prior_bars = [b for b in bars if b.date < start]
-    # latest bar that set the highest peak before the start date
-    ath_bar = max(prior_bars, key=lambda b: (peak(b), b.date)) if prior_bars else None
-    initial_ath = peak(ath_bar) if ath_bar else peak(window[0])
+    prior = [peak(b) for b in bars if b.date < start]
+    initial_ath = max(prior) if prior else peak(window[0])
 
     state = StockState.start(symbol, balance, initial_ath)
-    # days since that ATH as of the first bar (not 0), so the 100-day rule is honoured from day one
-    state.days_since_ath = (window[0].date - ath_bar.date).days if ath_bar else 0
     rows: list[dict] = []
     trades = 0
     flows: list[tuple[datetime, float]] = []
@@ -87,6 +85,8 @@ def run_backtest(
     summary = Summary(
         symbol=symbol,
         yahoo_symbol=yahoo_symbol,
+        balance=balance,
+        roc_pct=state.pnl(last.close) / balance * 100.0 if balance > 0 else 0.0,
         first_bar=window[0].date,
         last_bar=last.date,
         last_close=last.close,
