@@ -32,7 +32,7 @@ class Config:
     # (drawdown from ATH, fraction of cycle base allocation to buy at that rung); see LADDER_PRESETS
     max_allocation_multiple: float = 3.0  # base allocation can grow to at most 3x the original
     max_days_since_ath: int = 100       # stop buying if stalled this long below ATH
-    stall_requires_position: bool = True  # True: the stall pause only applies once something is bought
+    stall_requires_position: bool = False # True: the stall pause only applies once something is bought
                                           # (first entry is always allowed); False: pause applies to all
     price_mode: str = "close"           # "close": ATH, drawdown and fills all use the closing price |
                                         # "intraday": ATH=High, rungs trigger when Low touches them
