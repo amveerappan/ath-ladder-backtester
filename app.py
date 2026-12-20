@@ -21,7 +21,7 @@ with st.form("backtest_form"):
     c1, c2 = st.columns(2)
     symbol_input = c1.text_input("Stock Name / Ticker", value="NSE:APOLLO",
                                  placeholder="e.g. NSE:SANSERA, BOM:540879, AAPL, or ALL")
-    start_date = c2.date_input("Start Date", value=date(2024, 1, 1),
+    start_date = c2.date_input("Start Date", value=date(2026, 1, 1),
                                max_value=date.today(), format="DD/MM/YYYY")
     with st.expander("Advanced Settings (Optional)"):
         a1, a2 = st.columns(2)
