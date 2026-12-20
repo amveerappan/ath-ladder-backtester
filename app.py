@@ -18,7 +18,7 @@ from ladder.symbols import load_symbols
 from ladder.grid import show_table
 from ladder.tables import (
     CONCENTRATION, SUMMARY_COLORED, SUMMARY_FORMATS, TRADE_COLORED, TRADE_FORMATS,
-    inr, rank_buckets, summary_frame, trades_frame,
+    inr, rank_buckets, summary_frame, to_excel_bytes, trades_frame,
 )
 
 STOCKS_FILE = Path(__file__).parent / "okstocks.txt"
@@ -187,6 +187,15 @@ def banner(text: str):
     )
 
 
+def excel_button(sheets: dict, name: str, key: str):
+    """Download button: all frames in `sheets` as one Excel workbook."""
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name)
+    st.download_button(
+        "📥 Download Excel", data=to_excel_bytes(sheets), file_name=f"{safe}_{datetime.now(IST):%Y%m%d}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key=key, on_click="ignore")                    # "ignore": a click does not re-run the whole app
+
+
 def draw_stock(s: Summary, rows: list[dict], side_by_side: bool = False):
     pie, line = pie_figure(s), price_figure(s.symbol, rows)
 
@@ -240,6 +249,7 @@ def draw_investments(all_rows: list[dict], symbols: list[str], single: bool, inf
     tbl["Period"] = tbl["Period"].dt.strftime("%b %Y" if freq == "Month" else "%d-%m-%Y")
     tbl = tbl.rename(columns={"Period": freq})
     banner(f"{freq}-wise investment detail")
+    excel_button({f"{freq}-wise investment": tbl}, f"{pick}_investments_{freq}", f"xl_inv_{pick}_{freq}")
     show_table(tbl, {"Buys": "inr0", "Units": "inr0", "Invested": "inr2"}, key=f"inv_tbl_{pick}_{freq}")
 
 
@@ -284,6 +294,7 @@ def render(res: dict):
             if trades.empty:
                 st.info(no_buys)
             else:
+                excel_button({"Trades": trades}, f"{res['raw']}_trades", "xl_trades_single")
                 show_table(trades, TRADE_FORMATS, TRADE_COLORED, "trades_single", sort_col="Date")
         with tab_inv:
             draw_investments(all_rows, symbols, single=True, info=res['portfolio'])
@@ -297,6 +308,10 @@ def render(res: dict):
         banner("Per-stock summary")
         shown = [x for x in ranked if x.trades > 0]
         if shown:
+            sheets = {"Per-stock summary": summary_frame(shown)}
+            for attr, lab in CONCENTRATION:
+                sheets[f"By {lab}"] = rank_buckets(summaries, attr, lab)
+            excel_button(sheets, "per_stock_summary", "xl_summary")
             show_table(summary_frame(shown), SUMMARY_FORMATS, SUMMARY_COLORED, "summary",
                        sort_col="% of Value", ascending=False)
         else:
@@ -315,6 +330,7 @@ def render(res: dict):
         if trades.empty:
             st.info(no_buys)
         else:
+            excel_button({"Trades": trades}, "all_trades", "xl_trades_all")
             show_table(trades, TRADE_FORMATS, TRADE_COLORED, "trades_all", sort_col="Stock")
     with tab_charts:
         if not res["show_charts"]:
