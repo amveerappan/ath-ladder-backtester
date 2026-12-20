@@ -24,6 +24,7 @@ _CHECKS = {
     "ladder.charts": ["investment_figure", "pie_figure", "price_figure"],
     "ladder.metrics": ["xirr"],
     "ladder.symbols": ["load_symbols"],
+    "ladder.financials": ["load_financials"],
 }
 _problems = []
 for _mod, _names in _CHECKS.items():
@@ -55,6 +56,7 @@ from ladder.config import DEFAULT_LADDER, EPS, LADDER_PRESETS, Config
 from ladder.data import IST, fetch_bars, market_is_open, price_freshness_key
 from ladder.metrics import xirr
 from ladder.symbols import load_symbols
+from ladder.financials import load_financials
 from ladder.grid import show_table
 from ladder.tables import (
     CONCENTRATION, SUMMARY_COLORED, SUMMARY_FORMATS, TRADE_COLORED, TRADE_FORMATS,
@@ -121,7 +123,7 @@ with st.form("backtest_form"):
     st.markdown("<div class='ath-form-title'>⚙️ Backtest Setup</div>", unsafe_allow_html=True)
     c1, c2 = st.columns(2)
     symbol_input = c1.text_input("📈 Stock Name / Ticker", value="NSE:APOLLO",
-                                 placeholder="e.g. NSE:SANSERA, BOM:540879, AAPL")
+                                 placeholder="e.g. NSE:SANSERA, AAPL")
     d1, d2 = c2.columns(2)
     start_date = d1.date_input("📅 Start Date", value=date(2026, 1, 1),
                                max_value=date.today(), format="DD/MM/YYYY")
@@ -166,6 +168,9 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
     """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
     if not raw:
         st.error("Please enter a ticker (e.g. NSE:APOLLO).")
+        st.stop()
+    if raw.replace(" ", "").startswith("BOM:"):
+        st.error("BOM: code isn't supported.")
         st.stop()
     if end_date < start_date:
         st.error("End date cannot be before the start date.")
@@ -294,6 +299,25 @@ def draw_investments(all_rows: list[dict], symbols: list[str], single: bool, inf
     show_table(tbl, {"Buys": "inr0", "Units": "inr0", "Invested": "inr2"}, key=f"inv_tbl_{pick}_{freq}")
 
 
+def draw_financials(symbols: list[str]):
+    pick = symbols[0] if len(symbols) == 1 else st.selectbox("Stock", symbols, key="fin_pick")
+    try:
+        fin = load_financials(pick)
+    except Exception as exc:
+        st.info(f"Financials unavailable: {exc}")
+        return
+    banner(f"Financials: {pick}")
+    tbl = fin["table"].copy()
+    shown = tbl.astype(object)
+    for idx in tbl.index:
+        for c in tbl.columns:
+            v = tbl.at[idx, c]
+            shown.at[idx, c] = "n/a" if pd.isna(v) else (f"{v:+.1f}%" if idx == "YOY %" else f"{v:,.2f}")
+    st.dataframe(shown, use_container_width=True)
+    base = f" (vs {fin['yoy_base']})" if fin["yoy_base"] else ""
+    st.caption(f"Source: {fin['source']}. {fin['unit']}. YOY = latest quarter vs same quarter last year{base}.")
+
+
 def render(res: dict):
     summaries, all_rows, symbols = res["summaries"], res["all_rows"], res["symbols"]
     single = len(symbols) == 1
@@ -327,7 +351,7 @@ def render(res: dict):
     no_buys = "No buy signals in this period."
 
     if single:
-        tab_main, tab_inv = st.tabs(["Backtest", "Investments"])
+        tab_main, tab_inv, tab_fin = st.tabs(["Backtest", "Investments", "Financials"])
         with tab_main:
             if res["show_charts"]:
                 draw_stock(summaries[0], rows_by_symbol[summaries[0].symbol], side_by_side=True)
@@ -339,10 +363,14 @@ def render(res: dict):
                 show_table(trades, TRADE_FORMATS, TRADE_COLORED, "trades_single", sort_col="Date")
         with tab_inv:
             draw_investments(all_rows, symbols, single=True, info=res['portfolio'])
+        with tab_fin:
+            draw_financials(symbols)
         return
 
-    tab_sum, tab_trades, tab_charts, tab_inv = st.tabs(
-        ["Per-stock summary", "Trades", "Charts", "Investments"])
+    tab_sum, tab_trades, tab_charts, tab_inv, tab_fin = st.tabs(
+        ["Per-stock summary", "Trades", "Charts", "Investments", "Financials"])
+    with tab_fin:
+        draw_financials([x.symbol for x in ranked])
     with tab_inv:
         draw_investments(all_rows, symbols, single=False, info=res['portfolio'])
     with tab_sum:
