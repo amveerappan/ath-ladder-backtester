@@ -10,18 +10,19 @@ from .data import Bar
 class StockState:
     symbol: str
     ath: float
-    allocation: float            # total capital earmarked (grows on top-up)
+    allocation: float            # base allocation (grows by +invested on each 100% gain, capped)
+    original_allocation: float   # starting base allocation, used for the cap
     cash: float                  # un-invested cash
     cycle_base: float            # denominator for ladder % buys
     invested: float = 0.0
     shares: int = 0
     days_since_ath: int = 0
-    topup_done: bool = False     # one top-up per ATH cycle
+    raised_at: float = 0.0       # invested amount when the base was last raised
     filled: set = field(default_factory=set)
 
     @classmethod
     def start(cls, symbol: str, balance: float, ath: float) -> "StockState":
-        return cls(symbol, ath, allocation=balance, cash=balance, cycle_base=balance)
+        return cls(symbol, ath, balance, balance, balance, balance)
 
     def value(self, price: float) -> float:
         return self.shares * price
@@ -32,20 +33,27 @@ class StockState:
     def pnl_pct(self, price: float) -> float:
         return self.pnl(price) / self.invested * 100.0 if self.invested > EPS else 0.0
 
-    def new_ath(self, price: float, cfg: Config) -> None:
-        self.ath = price
-        self.days_since_ath = 0
-        self.filled.clear()
-        self.topup_done = False
+    def _rebase(self, cfg: Config) -> None:
         remaining = max(0.0, self.allocation - self.invested)
         self.cash = 0.0 if remaining < EPS else remaining
         self.cycle_base = self.allocation if cfg.rebase_mode == "original" else self.cash
 
-    def topup(self, amount: float) -> None:
-        self.allocation = self.invested + amount
-        self.cash = amount
-        self.cycle_base = self.allocation
-        self.topup_done = True
+    def new_ath(self, price: float, cfg: Config) -> None:
+        self.ath = price
+        self.days_since_ath = 0
+        self.filled.clear()
+        self._rebase(cfg)
+
+    def raise_base(self, cfg: Config) -> bool:
+        """100% gain: new base = old base + invested, capped at N x the original base."""
+        cap = self.original_allocation * cfg.max_allocation_multiple
+        new_alloc = min(self.allocation + self.invested, cap)
+        if new_alloc <= self.allocation + EPS:
+            return False
+        self.allocation = new_alloc
+        self.raised_at = self.invested
+        self._rebase(cfg)
+        return True
 
 
 @dataclass
@@ -60,16 +68,17 @@ def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decisio
     """Evaluate one bar and mutate `state` if a buy / reset happens."""
     high, low = (bar.high, bar.low) if cfg.price_mode == "intraday" else (bar.close, bar.close)
 
+    # 100% gain on the invested amount -> raise the base allocation (once per invested amount)
+    tag = ""
+    if state.invested > state.raised_at + EPS and state.value(bar.close) >= 2 * state.invested:
+        if state.raise_base(cfg):
+            tag = f" | 100% gain: base -> {state.allocation:,.0f}"
+
     if high > state.ath:
         state.new_ath(high, cfg)
-        return Decision("NEW_ATH", f"New ATH {high:,.2f}")
+        return Decision("NEW_ATH", f"New ATH {high:,.2f}{tag}")
 
     state.days_since_ath += days_elapsed
-
-    tag = ""
-    if state.invested > 0 and not state.topup_done and state.value(bar.close) > 2 * state.invested:
-        state.topup(cfg.topup_amount)
-        tag = f" +{cfg.topup_amount:,.0f} top-up"
 
     if state.invested > 0 and state.days_since_ath > cfg.max_days_since_ath and bar.close < state.ath:
         return Decision("STALLED", f"No new ATH for >{cfg.max_days_since_ath}d, buying paused{tag}")

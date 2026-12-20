@@ -16,7 +16,7 @@ class Config:
         (-0.35, 0.15),
         (-0.40, 0.10),
     )
-    topup_amount: float = 100_000.0     # cash added when position value > 2x invested
+    max_allocation_multiple: float = 3.0  # base allocation can grow to at most 3x the original
     max_days_since_ath: int = 100       # stop buying if stalled this long below ATH
     price_mode: str = "intraday"        # "intraday": ATH=High, buys at Low | "close"
     rebase_mode: str = "remaining"      # "remaining" | "original" (cycle base on new ATH)
