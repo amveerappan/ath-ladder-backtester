@@ -86,7 +86,7 @@ def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decisio
 
     state.days_since_ath += days_elapsed
 
-    if state.invested > 0 and state.days_since_ath > cfg.max_days_since_ath and bar.close < state.ath:
+    if state.days_since_ath > cfg.max_days_since_ath and bar.close < state.ath:
         return Decision("STALLED", f"No new ATH for >{cfg.max_days_since_ath}d, buying paused{tag}")
 
     drawdown = (low - state.ath) / state.ath
