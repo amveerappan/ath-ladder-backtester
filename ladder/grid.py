@@ -13,7 +13,8 @@ except ImportError:                       # keep the app usable without the extr
     AgGrid = None
 
 HEADER_CSS = {
-    ".ag-header": {"background": "linear-gradient(90deg, #2563eb, #7c3aed, #db2777) !important"},
+    ".ag-header": {"background": "linear-gradient(90deg, #2563eb, #7c3aed, #db2777) !important",
+                   "position": "sticky", "top": "0", "z-index": "5"},
     ".ag-header-cell, .ag-header-group-cell": {"background": "transparent !important"},
     ".ag-header-cell-text": {"color": "#ffffff !important", "font-weight": "700 !important"},
     ".ag-header-icon, .ag-sort-indicator-icon .ag-icon, .ag-sort-none-icon, "
@@ -91,12 +92,14 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         "function(p){ return {fontWeight: '600'}; }") if df.columns[0] not in colored else SIGN_COLOR)
     if len(df.columns) > 5:                  # keep the first column visible while scrolling sideways (mobile)
         gb.configure_column(df.columns[0], pinned="left", flex=0, width=140)
-    gb.configure_grid_options(getRowStyle=ZEBRA, animateRows=True, rowHeight=38, headerHeight=44)
+    # domLayout=normal: the grid body scrolls inside a fixed-height frame, so the header row stays frozen
+    gb.configure_grid_options(getRowStyle=ZEBRA, animateRows=True, rowHeight=38, headerHeight=44,
+                              domLayout="normal")
 
     AgGrid(
         df,
         gridOptions=gb.build(),
-        height=min(640, 100 + 38 * len(df)),
+        height=min(560, 100 + 38 * len(df)),   # taller tables scroll inside the grid, header frozen
         allow_unsafe_jscode=True,
         theme="streamlit",
         custom_css=HEADER_CSS,
