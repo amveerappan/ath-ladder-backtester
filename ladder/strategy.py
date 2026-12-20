@@ -10,14 +10,14 @@ from .data import Bar
 class StockState:
     symbol: str
     ath: float
-    allocation: float            # base allocation (grows by +invested on each 100% gain, capped)
+    allocation: float            # base allocation (grows by newly invested money on each 100% gain, capped)
     original_allocation: float   # starting base allocation, used for the cap
     cash: float                  # un-invested cash
     cycle_base: float            # denominator for ladder % buys
     invested: float = 0.0
     shares: int = 0
     days_since_ath: int = 0
-    raised_at: float = 0.0       # invested amount when the base was last raised
+    raised_at: float = 0.0       # invested amount already counted into the base (at the last raise)
     filled: set = field(default_factory=set)
 
     @classmethod
@@ -45,9 +45,12 @@ class StockState:
         self._rebase(cfg)
 
     def raise_base(self, cfg: Config) -> bool:
-        """100% gain: new base = old base + invested, capped at N x the original base."""
+        """100% gain: base grows by the invested money NOT yet counted in a previous raise,
+        capped at N x the original base. (Previously the whole cumulative `invested` was
+        added every time, double counting money already added at the last raise.)"""
         cap = self.original_allocation * cfg.max_allocation_multiple
-        new_alloc = min(self.allocation + self.invested, cap)
+        increment = self.invested - self.raised_at          # only new money since last raise
+        new_alloc = min(self.allocation + increment, cap)
         if new_alloc <= self.allocation + EPS:
             return False
         self.allocation = new_alloc
@@ -68,7 +71,7 @@ def step(state: StockState, bar: Bar, days_elapsed: int, cfg: Config) -> Decisio
     """Evaluate one bar and mutate `state` if a buy / reset happens."""
     high, low = (bar.high, bar.low) if cfg.price_mode == "intraday" else (bar.close, bar.close)
 
-    # 100% gain on the invested amount -> raise the base allocation (once per invested amount)
+    # 100% gain on the invested amount -> raise the base allocation by the newly invested money
     tag = ""
     if state.invested > state.raised_at + EPS and state.value(bar.close) >= 2 * state.invested:
         if state.raise_base(cfg):
