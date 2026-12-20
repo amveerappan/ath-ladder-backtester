@@ -9,6 +9,46 @@ import pandas as pd
 import streamlit as st
 from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
 
+# Guarded import: if a file in the deployed `ladder/` folder is out of date, say exactly which one and what is
+# missing (Streamlit otherwise redacts the message).
+import importlib
+import traceback
+
+_CHECKS = {
+    "ladder.tables": ["CONCENTRATION", "SUMMARY_COLORED", "SUMMARY_FORMATS", "TRADE_COLORED", "TRADE_FORMATS",
+                      "inr", "rank_buckets", "summary_frame", "to_excel_bytes", "trades_frame"],
+    "ladder.data": ["IST", "fetch_bars", "market_is_open", "price_freshness_key"],
+    "ladder.config": ["DEFAULT_LADDER", "EPS", "LADDER_PRESETS", "Config"],
+    "ladder.grid": ["show_table"],
+    "ladder.backtest": ["Summary", "run_portfolio"],
+    "ladder.charts": ["investment_figure", "pie_figure", "price_figure"],
+    "ladder.metrics": ["xirr"],
+    "ladder.symbols": ["load_symbols"],
+}
+_problems = []
+for _mod, _names in _CHECKS.items():
+    try:
+        _m = importlib.import_module(_mod)
+    except Exception:
+        _problems.append(f"**{_mod}** failed to import:\n```\n{traceback.format_exc()}\n```")
+        continue
+    _missing = [n for n in _names if not hasattr(_m, n)]
+    if _missing:                       # a soft redeploy can leave an old copy of the module in memory: reload once
+        try:
+            _m = importlib.reload(_m)
+            _missing = [n for n in _names if not hasattr(_m, n)]
+        except Exception:
+            pass
+    if _missing:
+        _problems.append(f"**{_mod}** is out of date (file: `{getattr(_m, '__file__', '?')}`). "
+                         f"Missing: `{', '.join(_missing)}`")
+if _problems:
+    st.set_page_config(page_title="OK Soldier ATH BackTester", layout="wide")
+    st.error("Some files in the `ladder/` folder are out of date or broken. Replace them with the latest versions:")
+    for _p in _problems:
+        st.markdown(_p)
+    st.stop()
+
 from ladder.backtest import Summary, run_portfolio
 from ladder.charts import investment_figure, pie_figure, price_figure
 from ladder.config import DEFAULT_LADDER, EPS, LADDER_PRESETS, Config
