@@ -12,9 +12,10 @@ from ladder.config import EPS, Config
 from ladder.data import fetch_bars
 from ladder.metrics import xirr
 from ladder.symbols import load_symbols
+from ladder.grid import show_table
 from ladder.tables import (
     BUCKET_FORMATS, SUMMARY_COLORED, SUMMARY_FORMATS, TRADE_COLORED, TRADE_FORMATS,
-    inr, rank_buckets, sort_df, style, summary_frame, trades_frame,
+    inr, rank_buckets, summary_frame, trades_frame,
 )
 
 STOCKS_FILE = Path(__file__).parent / "okstocks.txt"
@@ -103,20 +104,13 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
 
 
 # --------------------------------------------------------------- render
-@st.fragment
-def table_section(df: pd.DataFrame, formats: dict, colored: list, mode: str,
-                  default_sort: str, default_ascending: bool, empty_msg: str = "Nothing to show."):
-    """Sort controls + styled table. A fragment, so changing the sort doesn't redraw the charts."""
-    if df.empty:
-        st.info(empty_msg)
-        return
-    cols = list(df.columns)
-    c1, c2, _ = st.columns([2, 2, 4])
-    sort_col = c1.selectbox("Sort by", cols, index=cols.index(default_sort), key=f"{mode}_sort_col")
-    order = c2.radio("Order", ["Ascending", "Descending"], index=0 if default_ascending else 1,
-                     horizontal=True, key=f"{mode}_sort_order")
-    st.dataframe(style(sort_df(df, sort_col, order == "Ascending"), formats, colored),
-                 width="stretch", hide_index=True)
+def banner(text: str):
+    """Colourful table title."""
+    st.markdown(
+        f"<div style='background:linear-gradient(90deg,#2563eb,#7c3aed,#db2777);color:#fff;"
+        f"padding:6px 14px;border-radius:6px;font-weight:700;margin:10px 0 6px'>{text}</div>",
+        unsafe_allow_html=True,
+    )
 
 
 def draw_stock(s: Summary, rows: list[dict], side_by_side: bool = False):
@@ -174,17 +168,26 @@ def render(res: dict):
     if single:
         if res["show_charts"]:
             draw_stock(summaries[0], rows_by_symbol[summaries[0].symbol], side_by_side=True)
-        table_section(trades, TRADE_FORMATS, TRADE_COLORED, "trades_single", "Date", True, no_buys)
+        banner("Trades")
+        if trades.empty:
+            st.info(no_buys)
+        else:
+            show_table(trades, TRADE_FORMATS, TRADE_COLORED, "trades_single", sort_col="Date")
         return
 
     tab_sum, tab_trades, tab_charts = st.tabs(["Per-stock summary", "Trades", "Charts"])
     with tab_sum:
-        table_section(summary_frame(ranked), SUMMARY_FORMATS, SUMMARY_COLORED, "summary",
-                      "% of Value", False)
-        st.markdown("**Value concentration by rank** (stocks ranked by current value)")
-        st.dataframe(style(rank_buckets(ranked), BUCKET_FORMATS), width="content", hide_index=True)
+        banner("Per-stock summary")
+        show_table(summary_frame(ranked), SUMMARY_FORMATS, SUMMARY_COLORED, "summary",
+                   sort_col="% of Value", ascending=False)
+        banner("Value concentration by rank (stocks ranked by current value)")
+        show_table(rank_buckets(ranked), BUCKET_FORMATS, key="buckets")
     with tab_trades:
-        table_section(trades, TRADE_FORMATS, TRADE_COLORED, "trades_all", "Stock", True, no_buys)
+        banner("Trades")
+        if trades.empty:
+            st.info(no_buys)
+        else:
+            show_table(trades, TRADE_FORMATS, TRADE_COLORED, "trades_all", sort_col="Stock")
     with tab_charts:
         if not res["show_charts"]:
             st.info("Tick 'Show charts' under Advanced Settings and run again.")
