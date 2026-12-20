@@ -1,5 +1,5 @@
 """Streamlit UI for the ATH drawdown-ladder backtester. Run: streamlit run app.py"""
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 
@@ -8,6 +8,7 @@ import streamlit as st
 
 from ladder.backtest import Summary, run_backtest
 from ladder.charts import pie_figure, price_figure
+from ladder.metrics import xirr
 from ladder.config import EPS, Config
 from ladder.data import fetch_bars
 from ladder.symbols import load_symbols
@@ -74,7 +75,7 @@ def show_table(df: pd.DataFrame, with_stock: bool = False):
     money = st.column_config.NumberColumn(format="%.2f")
     st.dataframe(
         df[(["Stock"] if with_stock else []) + TABLE_COLS],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={
             "Date": st.column_config.DateColumn(format="DD-MM-YYYY"),
@@ -90,17 +91,33 @@ def trade_table(rows: list[dict], everything: bool) -> pd.DataFrame:
     return pd.DataFrame(rows if everything else [r for r in rows if r["Action"] == "BUY"])
 
 
+def fmt_xirr(v: float | None) -> str:
+    return "n/a" if v is None else f"{v:+.1f}%"
+
+
+def rank_buckets(ranked: list[Summary], size: int = 10) -> pd.DataFrame:
+    """Share of total current value held by each block of `size` stocks (ranked by value)."""
+    total = sum(x.value for x in ranked)
+    out = []
+    for i in range(0, len(ranked), size):
+        chunk = ranked[i:i + size]
+        v = sum(x.value for x in chunk)
+        out.append({"Stocks": f"{i + 1}-{i + len(chunk)}", "Value": v,
+                    "% of Value": v / total * 100.0 if total > EPS else 0.0})
+    return pd.DataFrame(out)
+
+
 def draw_stock(s: Summary, rows: list[dict], side_by_side: bool = False):
     pie, line = pie_figure(s), price_figure(s.symbol, rows)
 
     def draw_pie():
         if pie:
-            st.plotly_chart(pie, use_container_width=True, key=f"pie_{s.symbol}")
+            st.plotly_chart(pie, width="stretch", key=f"pie_{s.symbol}")
         else:
             st.info(f"{s.symbol}: no buys in this period.")
 
     def draw_line():
-        st.plotly_chart(line, use_container_width=True, key=f"px_{s.symbol}")
+        st.plotly_chart(line, width="stretch", key=f"px_{s.symbol}")
 
     if side_by_side:
         left, right = st.columns([1, 2])
@@ -162,8 +179,10 @@ if run_btn:
     pnl_pct = (value - invested) / invested * 100.0 if invested > EPS else 0.0
     label = raw if len(symbols) == 1 else f"ALL ({len(summaries)}/{len(symbols)} stocks)"
     as_of = max(s.last_bar for s in summaries)
+    overall_xirr = xirr([f for x in summaries for f in x.flows])
     st.success(f"**{label}** | As of **{as_of:%d-%m-%Y}** | Invested: **{inr(invested)}** | "
-               f"Current Value: **{inr(value)}** | Profit %: **{pnl_pct:+.2f}%**")
+               f"Current Value: **{inr(value)}** | Profit %: **{pnl_pct:+.2f}%** | "
+               f"XIRR: **{fmt_xirr(overall_xirr)}**")
 
     late = [s for s in summaries if (s.first_bar - start).days > 7]
     if late:
@@ -174,7 +193,7 @@ if run_btn:
     rows_by_symbol: dict[str, list[dict]] = {}
     for r in all_rows:
         rows_by_symbol.setdefault(r["Stock"], []).append(r)
-    ranked = sorted(summaries, key=lambda x: x.pnl_pct, reverse=True)
+    ranked = sorted(summaries, key=lambda x: x.value, reverse=True)
 
     if len(symbols) == 1:
         s = summaries[0]
@@ -184,13 +203,19 @@ if run_btn:
     else:
         tab_sum, tab_trades, tab_charts = st.tabs(["Per-stock summary", "Trades", "Charts"])
         with tab_sum:
-            cols = ["symbol", "last_close", "ath", "trades", "shares", "invested", "value", "pnl", "pnl_pct"]
-            sdf = pd.DataFrame(asdict(x) for x in ranked)[cols]
+            total_value = sum(x.value for x in ranked)
+            fields = ["symbol", "last_close", "ath", "trades", "shares", "invested", "value", "pnl", "pnl_pct", "xirr"]
+            sdf = pd.DataFrame([
+                {**{c: getattr(x, c) for c in fields},
+                 "pct_value": x.value / total_value * 100.0 if total_value > EPS else 0.0}
+                for x in ranked
+            ])[["symbol", "last_close", "ath", "trades", "shares", "invested", "value",
+                "pct_value", "pnl", "pnl_pct", "xirr"]]
             one = lambda label: st.column_config.NumberColumn(label, format="%.1f")
             zero = lambda label: st.column_config.NumberColumn(label, format="%.0f")
             st.dataframe(
                 sdf,
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
                 column_config={
                     "symbol": "Stock",
@@ -200,8 +225,20 @@ if run_btn:
                     "shares": st.column_config.NumberColumn("Units", format="%d"),
                     "invested": one("Invested"),
                     "value": zero("Value"),
+                    "pct_value": st.column_config.NumberColumn("% of Value", format="%.1f%%"),
                     "pnl": zero("P&L"),
                     "pnl_pct": st.column_config.NumberColumn("P&L %", format="%+.1f%%"),
+                    "xirr": st.column_config.NumberColumn("XIRR", format="%+.1f%%"),
+                },
+            )
+            st.markdown("**Value concentration by rank** (stocks ranked by current value)")
+            st.dataframe(
+                rank_buckets(ranked),
+                width="content",
+                hide_index=True,
+                column_config={
+                    "Value": zero("Value"),
+                    "% of Value": st.column_config.NumberColumn("% of Value", format="%.1f%%"),
                 },
             )
         with tab_trades:
