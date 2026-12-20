@@ -8,10 +8,14 @@ import streamlit as st
 
 from ladder.backtest import Summary, run_backtest
 from ladder.charts import pie_figure, price_figure
-from ladder.metrics import xirr
 from ladder.config import EPS, Config
 from ladder.data import fetch_bars
+from ladder.metrics import xirr
 from ladder.symbols import load_symbols
+from ladder.tables import (
+    BUCKET_FORMATS, SUMMARY_COLORED, SUMMARY_FORMATS, TRADE_COLORED, TRADE_FORMATS,
+    inr, rank_buckets, sort_df, style, summary_frame, trades_frame,
+)
 
 STOCKS_FILE = Path(__file__).parent / "okstocks.txt"
 
@@ -37,21 +41,6 @@ with st.form("backtest_form"):
     run_btn = st.form_submit_button("Run Backtest", type="primary")
 
 
-def inr(x: float, decimals: int = 2) -> str:
-    """Format a number with Indian digit grouping, e.g. 12,34,567.89."""
-    whole, _, frac = f"{abs(x):.{decimals}f}".partition(".")
-    if len(whole) > 3:
-        head, tail = whole[:-3], whole[-3:]
-        groups = []
-        while len(head) > 2:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        if head:
-            groups.insert(0, head)
-        whole = ",".join(groups + [tail])
-    return ("-" if x < 0 else "") + whole + (f".{frac}" if frac else "")
-
-
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_bars(symbol: str, start_iso: str, cfg: Config):
     return fetch_bars(symbol, datetime.fromisoformat(start_iso), cfg)
@@ -62,49 +51,72 @@ def backtest_one(symbol: str, start: datetime, end: datetime, bal: float, cfg: C
     return run_backtest(symbol, yahoo_symbol, bars, start, end, bal, cfg)
 
 
-TABLE_COLS = [
-    "Date", "Close", "ATH", "UnitsBought", "NewInvestment", "BaseAllocation",
-    "InvestedAmount", "RemainAmount", "CurrentValue", "UnrealizedP&L", "P&L%", "Reason",
-]
-
-
-def show_table(df: pd.DataFrame, with_stock: bool = False):
-    if df.empty:
-        st.info("No buy signals in this period.")
-        return
-    money = st.column_config.NumberColumn(format="%.2f")
-    st.dataframe(
-        df[(["Stock"] if with_stock else []) + TABLE_COLS],
-        width="stretch",
-        hide_index=True,
-        column_config={
-            "Date": st.column_config.DateColumn(format="DD-MM-YYYY"),
-            "UnitsBought": st.column_config.NumberColumn(format="%d"),
-            "P&L%": st.column_config.NumberColumn(format="%+.2f%%"),
-            **{c: money for c in ("Close", "ATH", "NewInvestment", "BaseAllocation", "InvestedAmount",
-                                  "RemainAmount", "CurrentValue", "UnrealizedP&L")},
-        },
-    )
-
-
-def trade_table(rows: list[dict], everything: bool) -> pd.DataFrame:
-    return pd.DataFrame(rows if everything else [r for r in rows if r["Action"] == "BUY"])
-
-
 def fmt_xirr(v: float | None) -> str:
     return "n/a" if v is None else f"{v:+.1f}%"
 
 
-def rank_buckets(ranked: list[Summary], size: int = 10) -> pd.DataFrame:
-    """Share of total current value held by each block of `size` stocks (ranked by value)."""
-    total = sum(x.value for x in ranked)
-    out = []
-    for i in range(0, len(ranked), size):
-        chunk = ranked[i:i + size]
-        v = sum(x.value for x in chunk)
-        out.append({"Stocks": f"{i + 1}-{i + len(chunk)}", "Value": v,
-                    "% of Value": v / total * 100.0 if total > EPS else 0.0})
-    return pd.DataFrame(out)
+# ------------------------------------------------------------------ run
+def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
+            show_all: bool, show_charts: bool) -> dict:
+    """Validate inputs, run the backtests, and return everything needed to render."""
+    if not raw:
+        st.error("Please enter a ticker (e.g. NSE:APOLLO) or ALL.")
+        st.stop()
+    if end_date < start_date:
+        st.error("End date cannot be before the start date.")
+        st.stop()
+
+    start = datetime.combine(start_date, datetime.min.time())
+    end = datetime.combine(end_date, datetime.min.time())
+    cfg = replace(Config(), max_days_since_ath=max_days)
+    symbols = [raw]
+    if raw == "ALL":
+        try:
+            symbols = load_symbols(STOCKS_FILE)
+        except Exception as exc:
+            st.error(f"File error: {exc}")
+            st.stop()
+        if not symbols:
+            st.error(f"`{STOCKS_FILE.name}` is empty. Add one ticker per line.")
+            st.stop()
+
+    all_rows: list[dict] = []
+    summaries: list[Summary] = []
+    errors: list[str] = []
+    progress = st.progress(0.0, text="Starting...")
+    for i, sym in enumerate(symbols, 1):
+        progress.progress(i / len(symbols), text=f"{sym} ({i}/{len(symbols)})")
+        try:
+            rows, summ = backtest_one(sym, start, end, balance, cfg)
+            all_rows += rows
+            summaries.append(summ)
+        except Exception as exc:
+            errors.append(f"{sym}: {exc}")
+    progress.empty()
+
+    if not summaries:
+        st.error("No stocks succeeded. " + " | ".join(errors))
+        st.stop()
+
+    return dict(raw=raw, symbols=symbols, start=start, summaries=summaries, all_rows=all_rows,
+                errors=errors, show_all=show_all, show_charts=show_charts)
+
+
+# --------------------------------------------------------------- render
+@st.fragment
+def table_section(df: pd.DataFrame, formats: dict, colored: list, mode: str,
+                  default_sort: str, default_ascending: bool, empty_msg: str = "Nothing to show."):
+    """Sort controls + styled table. A fragment, so changing the sort doesn't redraw the charts."""
+    if df.empty:
+        st.info(empty_msg)
+        return
+    cols = list(df.columns)
+    c1, c2, _ = st.columns([2, 2, 4])
+    sort_col = c1.selectbox("Sort by", cols, index=cols.index(default_sort), key=f"{mode}_sort_col")
+    order = c2.radio("Order", ["Ascending", "Descending"], index=0 if default_ascending else 1,
+                     horizontal=True, key=f"{mode}_sort_order")
+    st.dataframe(style(sort_df(df, sort_col, order == "Ascending"), formats, colored),
+                 width="stretch", hide_index=True)
 
 
 def draw_stock(s: Summary, rows: list[dict], side_by_side: bool = False):
@@ -130,125 +142,66 @@ def draw_stock(s: Summary, rows: list[dict], side_by_side: bool = False):
         draw_line()
 
 
-if run_btn:
-    raw = symbol_input.strip().upper()
-    if not raw:
-        st.error("Please enter a ticker (e.g. NSE:APOLLO) or ALL.")
-        st.stop()
+def render(res: dict):
+    summaries, all_rows, symbols = res["summaries"], res["all_rows"], res["symbols"]
+    single = len(symbols) == 1
 
-    if end_date < start_date:
-        st.error("End date cannot be before the start date.")
-        st.stop()
-
-    start = datetime.combine(start_date, datetime.min.time())
-    end = datetime.combine(end_date, datetime.min.time())
-    cfg = replace(Config(), max_days_since_ath=int(max_days))
-    symbols = [raw]
-    if raw == "ALL":
-        try:
-            symbols = load_symbols(STOCKS_FILE)
-        except Exception as exc:
-            st.error(f"File error: {exc}")
-            st.stop()
-        if not symbols:
-            st.error(f"`{STOCKS_FILE.name}` is empty. Add one ticker per line.")
-            st.stop()
-
-    all_rows: list[dict] = []
-    summaries: list[Summary] = []
-    errors: list[str] = []
-    progress = st.progress(0.0, text="Starting...")
-    for i, sym in enumerate(symbols, 1):
-        progress.progress(i / len(symbols), text=f"{sym} ({i}/{len(symbols)})")
-        try:
-            rows, summ = backtest_one(sym, start, end, float(balance), cfg)
-            all_rows += rows
-            summaries.append(summ)
-        except Exception as exc:
-            errors.append(f"{sym}: {exc}")
-    progress.empty()
-
-    if not summaries:
-        st.error("No stocks succeeded. " + " | ".join(errors))
-        st.stop()
-    if errors:
-        st.warning("Skipped: " + " ; ".join(errors))
+    if res["errors"]:
+        st.warning("Skipped: " + " ; ".join(res["errors"]))
 
     invested = sum(s.invested for s in summaries)
     value = sum(s.value for s in summaries)
     pnl_pct = (value - invested) / invested * 100.0 if invested > EPS else 0.0
-    label = raw if len(symbols) == 1 else f"ALL ({len(summaries)}/{len(symbols)} stocks)"
+    label = res["raw"] if single else f"ALL ({len(summaries)}/{len(symbols)} stocks)"
     as_of = max(s.last_bar for s in summaries)
     overall_xirr = xirr([f for x in summaries for f in x.flows])
     st.success(f"**{label}** | As of **{as_of:%d-%m-%Y}** | Invested: **{inr(invested)}** | "
                f"Current Value: **{inr(value)}** | Profit %: **{pnl_pct:+.2f}%** | "
                f"XIRR: **{fmt_xirr(overall_xirr)}**")
 
-    late = [s for s in summaries if (s.first_bar - start).days > 7]
+    late = [s for s in summaries if (s.first_bar - res["start"]).days > 7]
     if late:
         st.info("Limited history (data starts later than the start date): "
                 + ", ".join(f"{s.symbol} ({s.first_bar:%d-%m-%Y})" for s in late))
 
-    trades_df = trade_table(all_rows, show_all)
     rows_by_symbol: dict[str, list[dict]] = {}
     for r in all_rows:
         rows_by_symbol.setdefault(r["Stock"], []).append(r)
     ranked = sorted(summaries, key=lambda x: x.value, reverse=True)
+    trades = trades_frame(all_rows, res["show_all"], with_stock=not single)
+    no_buys = "No buy signals in this period."
 
-    if len(symbols) == 1:
-        s = summaries[0]
-        if show_charts:
-            draw_stock(s, rows_by_symbol[s.symbol], side_by_side=True)
-        show_table(trades_df)
-    else:
-        tab_sum, tab_trades, tab_charts = st.tabs(["Per-stock summary", "Trades", "Charts"])
-        with tab_sum:
-            total_value = sum(x.value for x in ranked)
-            fields = ["symbol", "last_close", "ath", "trades", "shares", "invested", "value", "pnl", "pnl_pct", "xirr"]
-            sdf = pd.DataFrame([
-                {**{c: getattr(x, c) for c in fields},
-                 "pct_value": x.value / total_value * 100.0 if total_value > EPS else 0.0}
-                for x in ranked
-            ])[["symbol", "last_close", "ath", "trades", "shares", "invested", "value",
-                "pct_value", "pnl", "pnl_pct", "xirr"]]
-            one = lambda label: st.column_config.NumberColumn(label, format="%.1f")
-            zero = lambda label: st.column_config.NumberColumn(label, format="%.0f")
-            st.dataframe(
-                sdf,
-                width="stretch",
-                hide_index=True,
-                column_config={
-                    "symbol": "Stock",
-                    "last_close": one("Close"),
-                    "ath": one("ATH"),
-                    "trades": st.column_config.NumberColumn("Trades", format="%d"),
-                    "shares": st.column_config.NumberColumn("Units", format="%d"),
-                    "invested": one("Invested"),
-                    "value": zero("Value"),
-                    "pct_value": st.column_config.NumberColumn("% of Value", format="%.1f%%"),
-                    "pnl": zero("P&L"),
-                    "pnl_pct": st.column_config.NumberColumn("P&L %", format="%+.1f%%"),
-                    "xirr": st.column_config.NumberColumn("XIRR", format="%+.1f%%"),
-                },
-            )
-            st.markdown("**Value concentration by rank** (stocks ranked by current value)")
-            st.dataframe(
-                rank_buckets(ranked),
-                width="content",
-                hide_index=True,
-                column_config={
-                    "Value": zero("Value"),
-                    "% of Value": st.column_config.NumberColumn("% of Value", format="%.1f%%"),
-                },
-            )
-        with tab_trades:
-            show_table(trades_df, with_stock=True)
-        with tab_charts:
-            if not show_charts:
-                st.info("Tick 'Show charts' under Advanced Settings and run again.")
-            else:
-                for i in range(0, len(ranked), 2):          # two stocks per row
-                    for col, s in zip(st.columns(2), ranked[i:i + 2]):
-                        with col:
-                            st.markdown(f"#### {s.symbol}")
-                            draw_stock(s, rows_by_symbol[s.symbol])
+    if single:
+        if res["show_charts"]:
+            draw_stock(summaries[0], rows_by_symbol[summaries[0].symbol], side_by_side=True)
+        table_section(trades, TRADE_FORMATS, TRADE_COLORED, "trades_single", "Date", True, no_buys)
+        return
+
+    tab_sum, tab_trades, tab_charts = st.tabs(["Per-stock summary", "Trades", "Charts"])
+    with tab_sum:
+        table_section(summary_frame(ranked), SUMMARY_FORMATS, SUMMARY_COLORED, "summary",
+                      "% of Value", False)
+        st.markdown("**Value concentration by rank** (stocks ranked by current value)")
+        st.dataframe(style(rank_buckets(ranked), BUCKET_FORMATS), width="content", hide_index=True)
+    with tab_trades:
+        table_section(trades, TRADE_FORMATS, TRADE_COLORED, "trades_all", "Stock", True, no_buys)
+    with tab_charts:
+        if not res["show_charts"]:
+            st.info("Tick 'Show charts' under Advanced Settings and run again.")
+        else:
+            for i in range(0, len(ranked), 2):              # two stocks per row
+                for col, s in zip(st.columns(2), ranked[i:i + 2]):
+                    with col:
+                        st.markdown(f"#### {s.symbol}")
+                        draw_stock(s, rows_by_symbol[s.symbol])
+
+
+# ----------------------------------------------------------------- main
+# Results live in session_state so sorting (a widget outside the form) doesn't wipe them.
+if run_btn:
+    st.session_state["result"] = run_all(
+        symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
+        bool(show_all), bool(show_charts),
+    )
+if "result" in st.session_state:
+    render(st.session_state["result"])
