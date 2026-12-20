@@ -1,12 +1,7 @@
 from datetime import datetime
-from typing import List, Tuple
-
 import streamlit as st
 
-from strategy import (  # Replace with your module name if these live in the same file
-    EPS,
-    LADDER_TRANCHES,
-    TOPUP_AMOUNT,
+from strategy import (
     StockState,
     evaluate_and_execute,
     fetch_ohlc_series,
@@ -14,140 +9,182 @@ from strategy import (  # Replace with your module name if these live in the sam
     normalize_yahoo_symbol,
 )
 
-DEFAULT_LOOKBACK_DAYS = 365
-
 st.set_page_config(page_title="ATH Drawdown Ladder Backtester", layout="wide")
 st.title("ATH Drawdown Ladder Backtester")
+st.caption("Enter an Indian (NSE/BSE) or global stock ticker and a start date to run the backtest.")
 
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_ohlc(yahoo_symbol: str, start_dt: datetime):
-    return fetch_ohlc_series(
-        yahoo_symbol,
-        start_dt,
-        lookback_days=DEFAULT_LOOKBACK_DAYS,
-        auto_adjust=True,
-    )
-
-
-def parse_user_date(raw_date: str) -> datetime:
-    cleaned = raw_date.strip()
-    for fmt in ("%d%m%Y", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(cleaned, fmt)
-        except ValueError:
-            continue
-    raise ValueError("Enter date as DDMMYYYY (e.g., 01012024).")
-
-
+# Front-page 2-column input form
 with st.form("backtest_form"):
     col1, col2 = st.columns(2)
     with col1:
-        symbol_input = st.text_input("Stock Name", placeholder="e.g., NSE:APOLLO, BOM:540879, AAPL")
+        symbol_input = st.text_input(
+            "Stock Name / Ticker",
+            value="NSE:APOLLO",
+            placeholder="e.g., NSE:SANSERA, BOM:540879, AAPL",
+        )
     with col2:
-        date_input = st.text_input("Date (DDMMYYYY)", placeholder="e.g., 01012024")
+        start_str = st.text_input(
+            "Start Date (DDMMYYYY)",
+            value="01012024",
+            placeholder="e.g., 01012024",
+            max_chars=8,
+        )
 
-    submitted = st.form_submit_button("Run Backtest")
+    with st.expander("Advanced Settings (Optional)"):
+        a1, a2, a3, a4 = st.columns(4)
+        with a1:
+            balance = st.number_input("Initial Balance", min_value=1000.0, value=100000.0, step=5000.0)
+        with a2:
+            max_days = st.number_input("Max Days Since ATH", min_value=1, value=100, step=5)
+        raw_prices = st.checkbox("Use unadjusted prices (--raw-prices)", value=False)
+        all_rows = st.checkbox("Show all rows (not just BUY)", value=False)
 
-if submitted:
-    if not symbol_input or not symbol_input.strip():
-        st.error("Please enter a stock name.")
-        st.stop()
+    run_btn = st.form_submit_button("Run Backtest", type="primary")
 
-    try:
-        start_dt = parse_user_date(date_input)
-    except ValueError as exc:
-        st.error(str(exc))
-        st.stop()
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_ohlc(yahoo_symbol: str, start_iso: str, lookback: int, auto_adjust: bool):
+    start_dt = datetime.fromisoformat(start_iso)
+    return fetch_ohlc_series(
+        yahoo_symbol,
+        start_dt,
+        lookback_days=lookback,
+        auto_adjust=auto_adjust,
+    )
+
+
+if run_btn:
+    # --- Validation 1: Stock ticker presence ---
     raw_symbol = symbol_input.strip().upper()
-    yahoo_symbol = normalize_yahoo_symbol(raw_symbol)
+    if not raw_symbol:
+        st.error("Validation Error: Please enter a stock name or ticker (e.g., NSE:APOLLO).")
+        st.stop()
+
+    # --- Validation 2: Date format & future-date check ---
+    clean_date = start_str.strip()
+    if len(clean_date) != 8 or not clean_date.isdigit():
+        st.error("Validation Error: Date must be exactly 8 digits in DDMMYYYY format (e.g., 01012024).")
+        st.stop()
 
     try:
-        with st.spinner(f"Fetching data for {raw_symbol} ({yahoo_symbol})..."):
-            series = load_ohlc(yahoo_symbol, start_dt)
-    except Exception as exc:
-        st.error(f"Failed to fetch data for {raw_symbol}: {exc}")
+        start_dt = datetime.strptime(clean_date, "%d%m%Y")
+    except ValueError:
+        st.error(f"Validation Error: '{clean_date}' is not a valid calendar date. Use DDMMYYYY.")
         st.stop()
 
-    prior_highs = [hi for dt, hi, _lo, _cl in series if dt < start_dt]
+    if start_dt.date() > datetime.now().date():
+        st.error("Validation Error: Start date cannot be in the future.")
+        st.stop()
+
+    # --- Validation 3: Fetch market data & check ticker exists ---
+    yahoo_symbol = normalize_yahoo_symbol(raw_symbol)
+    auto_adjust = not raw_prices
+
+    with st.spinner(f"Fetching data for {yahoo_symbol}..."):
+        try:
+            series = cached_ohlc(
+                yahoo_symbol,
+                start_dt.isoformat(),
+                int(lookback_days),
+                auto_adjust,
+            )
+        except ValueError:
+            st.error(
+                f"Stock Not Found: No market data returned for '{raw_symbol}' ({yahoo_symbol}). "
+                "Check the ticker symbol and exchange prefix (e.g., NSE: or BOM:)."
+            )
+            st.stop()
+        except Exception as exc:
+            st.error(f"Error fetching data for '{raw_symbol}': {exc}")
+            st.stop()
+
+    if not series:
+        st.error(f"Stock Not Found: Empty price history returned for '{raw_symbol}' ({yahoo_symbol}).")
+        st.stop()
+
+    # --- Validation 4: Check date exists within available trading history ---
+    earliest_dt = series[0][0]
+    latest_dt = series[-1][0]
     backtest_rows = [(dt, hi, lo, cl) for dt, hi, lo, cl in series if dt >= start_dt]
+
     if not backtest_rows:
-        st.warning(f"No trading data found for {raw_symbol} on or after {start_dt:%d%m%Y}.")
+        st.error(
+            f"Date Out of Range: No trading data found for '{raw_symbol}' on or after "
+            f"{start_dt.strftime('%d%m%Y')}. Available data ends on {latest_dt.strftime('%d%m%Y')}."
+        )
         st.stop()
 
+    if start_dt < earliest_dt:
+        st.warning(
+            f"Note: Requested start date {start_dt.strftime('%d%m%Y')} is earlier than the oldest fetched bar "
+            f"({earliest_dt.strftime('%d%m%Y')}). Starting from the earliest available data."
+        )
+
+    # --- Run backtest ---
+    prior_highs = [hi for dt, hi, _lo, _cl in series if dt < start_dt]
     initial_ath = max(prior_highs) if prior_highs else backtest_rows[0][1]
 
     stock = StockState(
         symbol=raw_symbol,
-        original_balance=TOPUP_AMOUNT,
-        cycle_base_allocation=TOPUP_AMOUNT,
-        available_balance=TOPUP_AMOUNT,
+        original_balance=float(balance),
+        cycle_base_allocation=float(balance),
+        available_balance=float(balance),
         ath=initial_ath,
         days_since_ath=0,
         rebase_mode="remaining",
     )
 
-    records: List[
-        Tuple[str, float, float, str, float, float, float, float, float, float, float, float, str]
-    ] = []
+    records = []
     prev_dt = backtest_rows[0][0]
-
     for idx, (dt, hi, lo, cl) in enumerate(backtest_rows):
         days_elapsed = 0 if idx == 0 else max(1, (dt - prev_dt).days)
         prev_dt = dt
-
         res = evaluate_and_execute(
             stock,
             close_price=cl,
             high_price=hi,
             low_price=lo,
-            price_mode="intraday",
-            max_days_since_ath=100,
+            price_mode=price_mode,
+            max_days_since_ath=int(max_days),
             days_elapsed=days_elapsed,
-            topup_amount=TOPUP_AMOUNT,
         )
-        if res.action != "BUY":
+        if not all_rows and res.action != "BUY":
             continue
-
-        records.append(
-            (
-                dt.strftime("%d%m%Y"),
-                cl,
-                stock.ath,
-                res.action,
-                res.shares_bought,
-                res.amount,
-                stock.original_balance,
-                stock.purchased_amount,
-                stock.available_balance,
-                stock.current_value(cl),
-                stock.unrealized_pnl(cl),
-                stock.unrealized_pnl_pct(cl),
-                res.reason,
-            )
-        )
-
-    latest_dt, _hi, _lo, latest_cl = backtest_rows[-1]
-    records.append(
-        (
-            latest_dt.strftime("%d%m%Y"),
-            latest_cl,
+        records.append((
+            dt.strftime("%d%m%Y"),
+            cl,
             stock.ath,
-            "TODAY",
-            0.0,
-            0.0,
+            res.action,
+            res.shares_bought,
+            res.amount,
             stock.original_balance,
             stock.purchased_amount,
             stock.available_balance,
-            stock.current_value(latest_cl),
-            stock.unrealized_pnl(latest_cl),
-            stock.unrealized_pnl_pct(latest_cl),
-            "Today's value",
-        )
-    )
+            stock.current_value(cl),
+            stock.unrealized_pnl(cl),
+            stock.unrealized_pnl_pct(cl),
+            res.reason,
+        ))
 
-    st.caption(
-        f"Symbol: {raw_symbol} ({yahoo_symbol}) | Start: {start_dt:%d%m%Y} | Seed ATH: {initial_ath:,.2f}"
+    latest_bar_dt, _hi, _lo, latest_cl = backtest_rows[-1]
+    records.append((
+        latest_bar_dt.strftime("%d%m%Y"),
+        latest_cl,
+        stock.ath,
+        "TODAY",
+        0.0,
+        0.0,
+        stock.original_balance,
+        stock.purchased_amount,
+        stock.available_balance,
+        stock.current_value(latest_cl),
+        stock.unrealized_pnl(latest_cl),
+        stock.unrealized_pnl_pct(latest_cl),
+        "Today's value",
+    ))
+
+    st.success(
+        f"**{raw_symbol}** ({yahoo_symbol}) | Seed ATH: **{initial_ath:,.2f}** | "
+        f"Latest Close ({latest_bar_dt.strftime('%d%m%Y')}): **{latest_cl:,.2f}**"
     )
     st.markdown(format_log_table(records))
