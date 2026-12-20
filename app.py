@@ -62,6 +62,7 @@ from ladder.tables import (
 )
 
 STOCKS_FILE = Path(__file__).parent / "okstocks.txt"
+ALL_STOCKS_KEYWORD = "OKSOLDIER"      # typing this as the ticker runs every stock in okstocks.txt
 
 st.set_page_config(page_title="OK Soldier ATH BackTester", layout="wide")
 st.markdown(
@@ -114,13 +115,13 @@ st.markdown(
     unsafe_allow_html=True,
 )
 st.title("OK Soldier ATH BackTester")
-st.caption("Enter an Indian (NSE/BSE) or global ticker, or **ALL** to run every stock in `okstocks.txt`.")
+st.caption("Enter an Indian (NSE/BSE) or global ticker.")
 
 with st.form("backtest_form"):
     st.markdown("<div class='ath-form-title'>⚙️ Backtest Setup</div>", unsafe_allow_html=True)
     c1, c2 = st.columns(2)
     symbol_input = c1.text_input("📈 Stock Name / Ticker", value="NSE:APOLLO",
-                                 placeholder="e.g. NSE:SANSERA, BOM:540879, AAPL, or ALL")
+                                 placeholder="e.g. NSE:SANSERA, BOM:540879, AAPL")
     d1, d2 = c2.columns(2)
     start_date = d1.date_input("📅 Start Date", value=date(2026, 1, 1),
                                max_value=date.today(), format="DD/MM/YYYY")
@@ -164,7 +165,7 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
             strict_stall: bool = True) -> dict:
     """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
     if not raw:
-        st.error("Please enter a ticker (e.g. NSE:APOLLO) or ALL.")
+        st.error("Please enter a ticker (e.g. NSE:APOLLO).")
         st.stop()
     if end_date < start_date:
         st.error("End date cannot be before the start date.")
@@ -175,7 +176,7 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
     cfg = replace(Config(), max_days_since_ath=max_days, ladder=LADDER_PRESETS[DEFAULT_LADDER],
                   stall_requires_position=not strict_stall)
     symbols = [raw]
-    if raw == "ALL":
+    if raw == ALL_STOCKS_KEYWORD:
         try:
             symbols = load_symbols(STOCKS_FILE)
         except Exception as exc:
@@ -303,7 +304,7 @@ def render(res: dict):
     invested = sum(s.invested for s in summaries)
     value = sum(s.value for s in summaries)
     pnl_pct = (value - invested) / invested * 100.0 if invested > EPS else 0.0
-    label = res["raw"] if single else f"ALL ({len(summaries)}/{len(symbols)} stocks)"
+    label = res["raw"] if single else f"{ALL_STOCKS_KEYWORD} ({len(summaries)}/{len(symbols)} stocks)"
     as_of = max(s.last_bar for s in summaries)
     overall_xirr = xirr([f for x in summaries for f in x.flows])
     st.success(f"**{label}** | As of **{as_of:%d-%m-%Y}** | Invested: **{inr(invested)}** | "
