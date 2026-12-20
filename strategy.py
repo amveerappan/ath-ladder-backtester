@@ -17,12 +17,13 @@ LADDER_TRANCHES: List[Tuple[float, float]] = [
 ]
 
 EPS = 1e-6
+TOPUP_AMOUNT = 100_000.0
 
 
 @dataclass
 class StockState:
     symbol: str
-    original_balance: float          # Initial/original allocation (topped up on +100% gain)
+    original_balance: float          # Total base allocation (invested + topup on >100% gain)
     cycle_base_allocation: float     # Denominator for drawdown % buys
     available_balance: float         # Remaining balance tracked by the state machine
     purchased_amount: float = 0.0
@@ -79,11 +80,10 @@ class StockState:
         else:
             self.cycle_base_allocation = self.available_balance
 
-    def apply_100pct_gain_topup(self) -> None:
-        """Raise original_balance by purchased_amount and size next buys off the new base."""
-        self.original_balance += self.purchased_amount
-        remaining = max(0.0, self.original_balance - self.purchased_amount)
-        self.available_balance = 0.0 if remaining < EPS else remaining
+    def apply_100pct_gain_topup(self, topup_amount: float = TOPUP_AMOUNT) -> None:
+        """Set base allocation to (purchased_amount + topup_amount) and refill remaining cash."""
+        self.original_balance = self.purchased_amount + topup_amount
+        self.available_balance = topup_amount
         self.cycle_base_allocation = self.original_balance
         self.doubled_triggered = True
         self.topup_done_in_ath_cycle = True
@@ -119,6 +119,7 @@ def evaluate_and_execute(
     price_mode: str = "intraday",
     max_days_since_ath: int = 100,
     days_elapsed: int = 1,
+    topup_amount: float = TOPUP_AMOUNT,
     execute: bool = True,
 ) -> DecisionAction:
     if close_price <= 0:
@@ -144,17 +145,17 @@ def evaluate_and_execute(
     if execute and days_elapsed > 0:
         state.days_since_ath += days_elapsed
 
-    # 2. At most one +100% gain top-up per ATH cycle before early returns
+    # 2. If unrealized profit > 100%, set base allocation to invested + topup_amount (once/ATH cycle)
     topup_tag = ""
     pre_val = state.current_value(close_price)
     if (
         state.purchased_amount > 0
         and not state.topup_done_in_ath_cycle
-        and pre_val >= 2.0 * state.purchased_amount
+        and pre_val > 2.0 * state.purchased_amount
     ):
         if execute:
-            state.apply_100pct_gain_topup()
-        topup_tag = " +100% top-up"
+            state.apply_100pct_gain_topup(topup_amount)
+        topup_tag = " +100k top-up"
 
     # 3. Stalled / High ATH age rotation check
     if state.already_bought and state.days_since_ath > max_days_since_ath and close_price < state.ath:
@@ -373,6 +374,12 @@ def parse_args() -> argparse.Namespace:
         help="Initial allocation balance (default: 100000)",
     )
     parser.add_argument(
+        "--topup-amount",
+        type=float,
+        default=TOPUP_AMOUNT,
+        help="Top-up cash added on >100%% gain (default: 100000)",
+    )
+    parser.add_argument(
         "--max-days",
         type=int,
         default=100,
@@ -440,6 +447,7 @@ if __name__ == "__main__":
             price_mode=args.price_mode,
             max_days_since_ath=args.max_days,
             days_elapsed=days_elapsed,
+            topup_amount=args.topup_amount,
         )
         if not args.all_rows and res.action != "BUY":
             continue
