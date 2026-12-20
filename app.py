@@ -1,13 +1,16 @@
 """Streamlit UI for the ATH drawdown-ladder backtester. Run: streamlit run app.py"""
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
 
 from ladder.backtest import Summary, run_backtest
-from ladder.charts import pie_figure, price_figure
+from ladder.charts import investment_figure, pie_figure, price_figure
 from ladder.config import EPS, Config
 from ladder.data import fetch_bars
 from ladder.metrics import xirr
@@ -52,12 +55,15 @@ with st.form("backtest_form"):
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def cached_bars(symbol: str, start_iso: str, cfg: Config):
-    return fetch_bars(symbol, datetime.fromisoformat(start_iso), cfg)
+def cached_bars(symbol: str, start_iso: str, lookback_days: int, auto_adjust: bool):
+    """Cached on the data-affecting settings only, so changing e.g. Max Days never re-downloads."""
+    cfg = replace(Config(), lookback_days=lookback_days, auto_adjust=auto_adjust)
+    return fetch_bars(symbol, datetime.fromisoformat(start_iso) if start_iso else datetime.min, cfg)
 
 
 def backtest_one(symbol: str, start: datetime, end: datetime, bal: float, cfg: Config):
-    yahoo_symbol, bars = cached_bars(symbol, start.isoformat(), cfg)
+    key_start = start.isoformat() if cfg.lookback_days > 0 else ""    # full history doesn't depend on start
+    yahoo_symbol, bars = cached_bars(symbol, key_start, cfg.lookback_days, cfg.auto_adjust)
     return run_backtest(symbol, yahoo_symbol, bars, start, end, bal, cfg)
 
 
@@ -93,16 +99,29 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
     all_rows: list[dict] = []
     summaries: list[Summary] = []
     errors: list[str] = []
+    ctx = get_script_run_ctx()
+
+    def work(sym: str):
+        add_script_run_ctx(threading.current_thread(), ctx)      # lets cached calls run in worker threads
+        return backtest_one(sym, start, end, balance, cfg)
+
     progress = st.progress(0.0, text="Starting...")
-    for i, sym in enumerate(symbols, 1):
-        progress.progress(i / len(symbols), text=f"{sym} ({i}/{len(symbols)})")
-        try:
-            rows, summ = backtest_one(sym, start, end, balance, cfg)
+    results: dict = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {pool.submit(work, s): s for s in symbols}
+        for done, fut in enumerate(as_completed(futures), 1):
+            sym = futures[fut]
+            progress.progress(done / len(symbols), text=f"{sym} ({done}/{len(symbols)})")
+            try:
+                results[sym] = fut.result()
+            except Exception as exc:
+                errors.append(f"{sym}: {exc}")
+    progress.empty()
+    for sym in symbols:                                          # keep the file's order
+        if sym in results:
+            rows, summ = results[sym]
             all_rows += rows
             summaries.append(summ)
-        except Exception as exc:
-            errors.append(f"{sym}: {exc}")
-    progress.empty()
 
     if not summaries:
         st.error("No stocks succeeded. " + " | ".join(errors))
@@ -145,6 +164,36 @@ def draw_stock(s: Summary, rows: list[dict], side_by_side: bool = False):
         draw_line()
 
 
+def draw_investments(all_rows: list[dict], symbols: list[str], single: bool):
+    """Day-wise / month-wise investment bars: one stock's detail, or the sum across all stocks."""
+    c1, c2 = st.columns(2)
+    freq = c1.selectbox("Group by", ["Day", "Month"], index=1, key="inv_freq")
+    if single:
+        pick, rows = symbols[0], all_rows
+    else:
+        names = sorted({r["Stock"] for r in all_rows})
+        pick = c2.selectbox("Stock", ["ALL (sum of all stocks)"] + names, key="inv_stock")
+        rows = all_rows if pick.startswith("ALL") else [r for r in all_rows if r["Stock"] == pick]
+
+    fig = investment_figure(rows, freq, f"{pick}: amount invested per {freq.lower()}")
+    if fig is None:
+        st.info("No buys in this period.")
+        return
+    st.plotly_chart(fig, width="stretch", key=f"inv_{pick}_{freq}")
+
+    buys = [r for r in rows if r["Action"] == "BUY"]
+    df = pd.DataFrame(buys)
+    df["Date"] = pd.to_datetime(df["Date"])
+    df["Period"] = df["Date"].dt.to_period("M").dt.to_timestamp() if freq == "Month" else df["Date"]
+    tbl = (df.groupby("Period")
+             .agg(Buys=("NewInvestment", "size"), Units=("UnitsBought", "sum"), Invested=("NewInvestment", "sum"))
+             .sort_index().reset_index())
+    tbl["Period"] = tbl["Period"].dt.strftime("%b %Y" if freq == "Month" else "%d-%m-%Y")
+    tbl = tbl.rename(columns={"Period": freq})
+    banner(f"{freq}-wise investment detail")
+    show_table(tbl, {"Buys": "inr0", "Units": "inr0", "Invested": "inr2"}, key=f"inv_tbl_{pick}_{freq}", hint=False)
+
+
 def render(res: dict):
     summaries, all_rows, symbols = res["summaries"], res["all_rows"], res["symbols"]
     single = len(symbols) == 1
@@ -155,11 +204,14 @@ def render(res: dict):
     invested = sum(s.invested for s in summaries)
     value = sum(s.value for s in summaries)
     pnl_pct = (value - invested) / invested * 100.0 if invested > EPS else 0.0
+    capital = sum(s.balance for s in summaries)
+    roc_pct = (value - invested) / capital * 100.0 if capital > EPS else 0.0
     label = res["raw"] if single else f"ALL ({len(summaries)}/{len(symbols)} stocks)"
     as_of = max(s.last_bar for s in summaries)
     overall_xirr = xirr([f for x in summaries for f in x.flows])
     st.success(f"**{label}** | As of **{as_of:%d-%m-%Y}** | Invested: **{inr(invested)}** | "
-               f"Current Value: **{inr(value)}** | Profit %: **{pnl_pct:+.2f}%** | "
+               f"Current Value: **{inr(value)}** | Profit % (on invested): **{pnl_pct:+.2f}%** | "
+               f"Return on capital: **{roc_pct:+.2f}%** | "
                f"XIRR: **{fmt_xirr(overall_xirr)}**")
 
     late = [s for s in summaries if (s.first_bar - res["start"]).days > 7]
@@ -175,16 +227,23 @@ def render(res: dict):
     no_buys = "No buy signals in this period."
 
     if single:
-        if res["show_charts"]:
-            draw_stock(summaries[0], rows_by_symbol[summaries[0].symbol], side_by_side=True)
-        banner("Trades")
-        if trades.empty:
-            st.info(no_buys)
-        else:
-            show_table(trades, TRADE_FORMATS, TRADE_COLORED, "trades_single", sort_col="Date")
+        tab_main, tab_inv = st.tabs(["Backtest", "Investments"])
+        with tab_main:
+            if res["show_charts"]:
+                draw_stock(summaries[0], rows_by_symbol[summaries[0].symbol], side_by_side=True)
+            banner("Trades")
+            if trades.empty:
+                st.info(no_buys)
+            else:
+                show_table(trades, TRADE_FORMATS, TRADE_COLORED, "trades_single", sort_col="Date")
+        with tab_inv:
+            draw_investments(all_rows, symbols, single=True)
         return
 
-    tab_sum, tab_trades, tab_charts = st.tabs(["Per-stock summary", "Trades", "Charts"])
+    tab_sum, tab_trades, tab_charts, tab_inv = st.tabs(
+        ["Per-stock summary", "Trades", "Charts", "Investments"])
+    with tab_inv:
+        draw_investments(all_rows, symbols, single=False)
     with tab_sum:
         banner("Per-stock summary")
         show_table(summary_frame(ranked), SUMMARY_FORMATS, SUMMARY_COLORED, "summary",
@@ -218,6 +277,7 @@ def render(res: dict):
 # ----------------------------------------------------------------- main
 # Results live in session_state so sorting (a widget outside the form) doesn't wipe them.
 if run_btn:
+    st.session_state.pop("result", None)          # a failed run must not leave the old result on screen
     st.session_state["result"] = run_all(
         symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
         bool(show_all), bool(show_charts),

@@ -1,5 +1,5 @@
-streamlit
-yfinance
-pandas
-plotly
+streamlit>=1.50
+yfinance>=0.2.50
+pandas>=2.1
+plotly>=5.20
 streamlit-aggrid>=1.0
