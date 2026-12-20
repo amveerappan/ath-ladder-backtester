@@ -20,6 +20,7 @@ class StockState:
     shares: int = 0
     raised_at: float = 0.0       # invested amount when the base was last raised
     filled: set = field(default_factory=set)
+    partial: dict = field(default_factory=dict)   # rung level -> amount already spent on a part-filled rung
 
     @classmethod
     def start(cls, symbol: str, balance: float, ath: float, ath_date: datetime) -> "StockState":
@@ -46,6 +47,7 @@ class StockState:
         self.ath = price
         self.ath_date = on
         self.filled.clear()
+        self.partial.clear()
         self._rebase(cfg)
 
     def raise_base(self, cfg: Config) -> bool:
@@ -84,8 +86,9 @@ def _fill_price(level: float, bar: Bar, ath: float, cfg: Config) -> float:
 def step(state: StockState, bar: Bar, cfg: Config, spend_cap: float = math.inf) -> Decision:
     """Evaluate one bar and mutate `state` if a buy / reset happens.
 
-    `spend_cap` is what is still allowed to be invested this month across all stocks; a rung whose
-    cost does not fit is skipped (it stays open and is retried on a later bar).
+    `spend_cap` is what may still be invested in this stock now (the lower of the monthly room left
+    across all stocks and the stock's own monthly room). A rung that does not fit is bought in part;
+    the rest stays open and is retried on later bars, including next month.
 
     Note: a bar's High and Low cannot be ordered within the day, so a bar that sets a new ATH is
     treated as a reset only; any dip on that same bar is ignored (buying starts from the next bar).
@@ -118,25 +121,33 @@ def step(state: StockState, bar: Bar, cfg: Config, spend_cap: float = math.inf) 
     if state.cash <= EPS:
         return Decision("WAIT", f"No cash left{tag}")
 
-    cash, shares, cost, bought, capped = state.cash, 0, 0.0, [], False
+    cash, shares, cost, capped = state.cash, 0, 0.0, False
+    done: list[tuple[float, float]] = []             # rungs completed on this bar
+    part: list[tuple[float, float]] = []             # rungs only part-filled because of a monthly limit
     room = spend_cap
     for lvl, pct in pending:                         # shallowest rung first, each at its own fill price
         if cash <= EPS:
             break
         px = _fill_price(lvl, bar, state.ath, cfg)
-        n = math.floor(min(cash, state.cycle_base * pct) / px)     # whole shares only
+        want = min(cash, max(0.0, state.cycle_base * pct - state.partial.get(lvl, 0.0)))
+        n_want = math.floor(want / px)               # whole shares only
+        n = min(n_want, math.floor(max(room, 0.0) / px))
+        if n < n_want:
+            capped = True                            # a monthly limit cut this rung short
         if n < 1:
-            continue                                  # rung stays open, retried on a later bar
+            continue                                 # rung stays open, retried on a later bar
         spend = n * px
-        if spend > room + EPS:                        # does not fit in this month's limit
-            capped = True
-            continue
         room -= spend
         shares += n
         cost += spend
         cash -= spend
-        bought.append((lvl, pct))
-    if not bought:
+        if want - spend < px:                        # less than one share of the rung left: rung complete
+            state.partial.pop(lvl, None)
+            done.append((lvl, pct))
+        else:                                        # the rest waits (next month / next day)
+            state.partial[lvl] = state.partial.get(lvl, 0.0) + spend
+            part.append((lvl, pct))
+    if shares == 0:
         if capped:
             return Decision("WAIT", f"Monthly investment limit reached{tag}", capped=True)
         return Decision("WAIT", f"Budget below 1 share{tag}")
@@ -144,8 +155,9 @@ def step(state: StockState, bar: Bar, cfg: Config, spend_cap: float = math.inf) 
     state.shares += shares
     state.invested += cost
     state.cash = 0.0 if cash < EPS else cash
-    state.filled.update(lvl for lvl, _ in bought)
+    state.filled.update(lvl for lvl, _ in done)
 
-    levels = "+".join(f"{lvl:.0%}" for lvl, _ in bought)
-    total_pct = sum(pct for _, pct in bought)
-    return Decision("BUY", f"{levels} ({total_pct:.0%}){tag}", shares, cost, capped)
+    levels = "+".join(f"{lvl:.0%}" for lvl, _ in done + part)
+    total_pct = sum(pct for _, pct in done + part)
+    note = " | part-filled, rest waits for the monthly limit" if part else ""
+    return Decision("BUY", f"{levels} ({total_pct:.0%}){note}{tag}", shares, cost, capped)
