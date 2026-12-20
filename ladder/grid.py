@@ -1,4 +1,4 @@
-"""Excel-style interactive tables: click-to-sort headers, per-column filters, colourful headers.
+"""Interactive tables: click-to-sort headers (with visible sort arrows), colourful headers, zebra rows.
 
 Uses streamlit-aggrid (AG Grid). If it is not installed, falls back to a plain styled st.dataframe.
 """
@@ -16,8 +16,10 @@ HEADER_CSS = {
     ".ag-header": {"background": "linear-gradient(90deg, #2563eb, #7c3aed, #db2777) !important"},
     ".ag-header-cell, .ag-header-group-cell": {"background": "transparent !important"},
     ".ag-header-cell-text": {"color": "#ffffff !important", "font-weight": "700 !important"},
-    ".ag-header-icon, .ag-header-cell-menu-button .ag-icon, .ag-sort-indicator-icon .ag-icon":
-        {"color": "#ffffff !important"},
+    ".ag-header-icon, .ag-sort-indicator-icon .ag-icon, .ag-sort-none-icon, "
+    ".ag-sort-ascending-icon, .ag-sort-descending-icon":
+        {"color": "#ffffff !important", "opacity": "1 !important"},
+    ".ag-header-cell-sortable": {"cursor": "pointer"},
 }
 
 # kind -> (decimals, signed, percent)
@@ -62,22 +64,22 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         st.dataframe(style(df, formats, colored), width="stretch", hide_index=True)
         return
 
+    st.caption("↕ Click a column heading to sort (click again to reverse).")
     df = df.reset_index(drop=True).copy()
     if "Date" in df.columns:
         df["Date"] = df["Date"].astype(str)          # ISO strings sort correctly; shown as DD-MM-YYYY
 
     gb = GridOptionsBuilder.from_dataframe(df)
-    gb.configure_default_column(filter=True, sortable=True, resizable=True,
-                                floatingFilter=True, minWidth=105, flex=1)
+    # unSortIcon: show a faint up/down arrow on every header so sortable columns are obvious
+    gb.configure_default_column(filter=False, sortable=True, resizable=True, unSortIcon=True,
+                                suppressMenu=True, suppressHeaderMenuButton=True, minWidth=105, flex=1)
     for col in df.columns:
         kind = formats.get(col)
         if kind in NUMBER_KINDS:
-            gb.configure_column(col, type=["numericColumn"], filter="agNumberColumnFilter",
+            gb.configure_column(col, type=["numericColumn"],
                                 valueFormatter=_number_formatter(*NUMBER_KINDS[kind]))
         elif kind == "date":
-            gb.configure_column(col, filter="agTextColumnFilter", valueFormatter=DATE_FORMAT)
-        else:
-            gb.configure_column(col, filter="agTextColumnFilter")
+            gb.configure_column(col, valueFormatter=DATE_FORMAT)
         if col in colored:
             gb.configure_column(col, cellStyle=SIGN_COLOR)
     if "Reason" in df.columns:
@@ -86,13 +88,12 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         gb.configure_column(sort_col, sort="asc" if ascending else "desc")
     gb.configure_column(df.columns[0], cellStyle=JsCode(
         "function(p){ return {fontWeight: '600'}; }") if df.columns[0] not in colored else SIGN_COLOR)
-    gb.configure_grid_options(getRowStyle=ZEBRA, animateRows=True, rowHeight=38,
-                              headerHeight=44, floatingFiltersHeight=40)
+    gb.configure_grid_options(getRowStyle=ZEBRA, animateRows=True, rowHeight=38, headerHeight=44)
 
     AgGrid(
         df,
         gridOptions=gb.build(),
-        height=min(640, 140 + 38 * len(df)),
+        height=min(640, 100 + 38 * len(df)),
         allow_unsafe_jscode=True,
         theme="streamlit",
         custom_css=HEADER_CSS,
