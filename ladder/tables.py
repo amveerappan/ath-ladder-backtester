@@ -43,15 +43,19 @@ def summary_frame(ranked: list[Summary]) -> pd.DataFrame:
     ])
 
 
-def rank_buckets(ranked: list[Summary], size: int = 10) -> pd.DataFrame:
-    """Share of total current value held by each block of `size` stocks (ranked by value)."""
-    total = sum(x.value for x in ranked)
+CONCENTRATION = [("value", "Value"), ("invested", "Invested"), ("pnl", "Profit")]
+
+
+def rank_buckets(summaries: list[Summary], attr: str, label: str, size: int = 10) -> pd.DataFrame:
+    """Rank stocks by `attr` (highest first) and show each block of `size` stocks' share of the total."""
+    ordered = sorted(summaries, key=lambda x: getattr(x, attr), reverse=True)
+    total = sum(getattr(x, attr) for x in ordered)
     out = []
-    for i in range(0, len(ranked), size):
-        chunk = ranked[i:i + size]
-        v = sum(x.value for x in chunk)
-        out.append({"Stocks": f"{i + 1}-{i + len(chunk)}", "Value": v,
-                    "% of Value": v / total * 100.0 if total > EPS else 0.0})
+    for i in range(0, len(ordered), size):
+        chunk = ordered[i:i + size]
+        v = sum(getattr(x, attr) for x in chunk)
+        out.append({"Stocks": f"{i + 1}-{i + len(chunk)}", label: v,
+                    f"% of {label}": v / total * 100.0 if abs(total) > EPS else 0.0})
     return pd.DataFrame(out)
 
 
@@ -85,7 +89,6 @@ TRADE_FORMATS = {"Date": "date", "Close": "inr2", "ATH": "inr2", "UnitsBought": 
                  "CurrentValue": "inr2", "UnrealizedP&L": "inr2", "P&L%": "spct2"}
 TRADE_COLORED = ["UnrealizedP&L", "P&L%"]
 
-BUCKET_FORMATS = {"Value": "inr0", "% of Value": "pct1"}
 
 
 def _safe(fn):

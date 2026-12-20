@@ -61,8 +61,8 @@ def price_figure(symbol: str, rows: list[dict]) -> go.Figure:
 
     fig.update_layout(
         title=f"{symbol}: price, ATH and buys",
-        height=340, margin=dict(t=60, b=10, l=10, r=10), hovermode="closest",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        height=360, margin=dict(t=50, b=60, l=10, r=10), hovermode="closest",
+        legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0),
         yaxis=dict(title="Price"),
     )
     return fig

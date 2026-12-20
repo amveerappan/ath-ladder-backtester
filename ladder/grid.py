@@ -56,7 +56,7 @@ def _number_formatter(decimals: int, signed: bool, percent: bool):
 
 
 def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str = "grid",
-               sort_col: str | None = None, ascending: bool = True) -> None:
+               sort_col: str | None = None, ascending: bool = True, hint: bool = True) -> None:
     """Render `df` as an interactive grid (or a styled dataframe if AG Grid is unavailable)."""
     if sort_col:
         df = df.sort_values(sort_col, ascending=ascending, kind="mergesort", na_position="last")
@@ -64,7 +64,8 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         st.dataframe(style(df, formats, colored), width="stretch", hide_index=True)
         return
 
-    st.caption("↕ Click a column heading to sort (click again to reverse).")
+    if hint:
+        st.caption("↕ Tap a column heading to sort (tap again to reverse). Scroll sideways for more columns.")
     df = df.reset_index(drop=True).copy()
     if "Date" in df.columns:
         df["Date"] = df["Date"].astype(str)          # ISO strings sort correctly; shown as DD-MM-YYYY
@@ -88,6 +89,8 @@ def show_table(df: pd.DataFrame, formats: dict[str, str], colored=(), key: str =
         gb.configure_column(sort_col, sort="asc" if ascending else "desc")
     gb.configure_column(df.columns[0], cellStyle=JsCode(
         "function(p){ return {fontWeight: '600'}; }") if df.columns[0] not in colored else SIGN_COLOR)
+    if len(df.columns) > 5:                  # keep the first column visible while scrolling sideways (mobile)
+        gb.configure_column(df.columns[0], pinned="left", flex=0, width=140)
     gb.configure_grid_options(getRowStyle=ZEBRA, animateRows=True, rowHeight=38, headerHeight=44)
 
     AgGrid(
