@@ -417,4 +417,12 @@ def evaluate_and_execute(
         for lvl, _ in pending_tranches:
             state.filled_levels[lvl] = True
 
-    reason = f"{levels_str} ({
+    reason = f"{levels_str} ({total_pct:.0%}){topup_tag}"
+    return DecisionAction(
+        state.symbol,
+        "BUY",
+        levels=[lvl for lvl, _ in pending_tranches],
+        amount=buy_amount,
+        shares_bought=shares,
+        reason=reason,
+    )
