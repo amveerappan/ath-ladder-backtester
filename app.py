@@ -158,33 +158,41 @@ with tab_run:
             a1, a2 = st.columns(2)
             balance = a1.number_input("💰 Initial Balance (per stock)", min_value=1000.0, value=100_000.0, step=5000.0)
             max_days = a2.number_input("⏳ Max Days below ATH", min_value=1, value=100, step=5)
-            monthly_limit = st.number_input(
-                "🗓️ Max investment per month (all stocks together)", min_value=0.0, value=None, step=100_000.0,
-                placeholder="Default: 100 × base amount",
-                help="Buys are made in order of fewest days since ATH until this monthly total is reached.")
-            l1, l2 = st.columns(2)
-            stock_limit = l1.number_input(
-                "📊 Max investment per stock per month (optional)", min_value=0.0, value=None, step=5_000.0,
-                placeholder="Default: no limit",
-                help="Once a stock has taken this much in a calendar month, the rest of its buys wait for next month.")
-            stock_daily_limit = l2.number_input(
-                "📆 Max investment per stock per day (optional)", min_value=0.0, value=None, step=5_000.0,
-                key="stock_daily_limit", placeholder="Default: same as the monthly figure",
-                help="Most a single stock may buy on any one day; the rest of a rung waits for the following days. "
-                     "Filled in automatically from the per-stock monthly limit (you can change it) and cannot be "
-                     "higher than that limit.")
-            f1, f2 = st.columns(2)
-            day1_investment = f2.number_input(
-                "🚀 Day 1 initial investment (per stock, optional)", min_value=0.0, value=None, step=5_000.0,
-                placeholder="Default: none",
-                help="Bought at the close of the first trading day of the period, separately from the ladder. "
-                     "It comes out of the Initial Balance and is held to the per-stock monthly limit.")
-            day1_total_input = f1.number_input(
-                "💼 Day 1 initial investment total (all stocks, optional)", min_value=0.0, value=None,
-                step=50_000.0, placeholder="Default: none",
-                help="Day 1 budget for all stocks together. On its own it is split equally between the stocks. "
-                     "With the per-stock figure also filled in, each stock gets that amount, fewest days since ATH "
-                     "first, until this total is used up. The per-stock monthly limit still applies.")
+            with st.container(border=True):
+                st.markdown("**🚀 Initial month investment**")
+                st.caption("Optional. Bought on the first trading day. If either box is filled in, no monthly "
+                           "or daily limit applies in the first month.")
+                f1, f2 = st.columns(2)
+                day1_investment = f2.number_input(
+                    "🚀 Day 1 initial investment (per stock, optional)", min_value=0.0, value=None, step=5_000.0,
+                    placeholder="Default: none",
+                    help="Bought at the close of the first trading day of the period, separately from the ladder. "
+                         "It comes out of the Initial Balance. When set, the monthly and daily limits start from the 2nd month.")
+                day1_total_input = f1.number_input(
+                    "💼 Day 1 initial investment total (all stocks, optional)", min_value=0.0, value=None,
+                    step=50_000.0, placeholder="Default: none",
+                    help="Day 1 budget for all stocks together. On its own it is split equally between the stocks. "
+                         "With the per-stock figure also filled in, each stock gets that amount, fewest days since ATH "
+                         "first, until this total is used up. When set, the monthly and daily limits start from the 2nd month.")
+            with st.container(border=True):
+                st.markdown("**🗓️ Subsequent months investment limits**")
+                st.caption("Start from the 2nd month if an initial month box is filled in; otherwise they apply "
+                           "from the first month.")
+                monthly_limit = st.number_input(
+                    "🗓️ Max investment per month (all stocks together)", min_value=0.0, value=None, step=100_000.0,
+                    placeholder="Default: 100 × base amount",
+                    help="Buys are made in order of fewest days since ATH until this monthly total is reached.")
+                l1, l2 = st.columns(2)
+                stock_limit = l1.number_input(
+                    "📊 Max investment per stock per month (optional)", min_value=0.0, value=None, step=5_000.0,
+                    placeholder="Default: no limit",
+                    help="Once a stock has taken this much in a calendar month, the rest of its buys wait for next month.")
+                stock_daily_limit = l2.number_input(
+                    "📆 Max investment per stock per day (optional)", min_value=0.0, value=None, step=5_000.0,
+                    key="stock_daily_limit", placeholder="Default: same as the monthly figure",
+                    help="Most a single stock may buy on any one day; the rest of a rung waits for the following days. "
+                         "Filled in automatically from the per-stock monthly limit (you can change it) and cannot be "
+                         "higher than that limit.")
             strict_stall = st.checkbox(
                 "Apply 'Max Days below ATH' to the first buy too", value=True,
                 help="On: no buy at all (including the first entry) while the stock is more than Max Days below its ATH. "
@@ -357,7 +365,8 @@ def draw_investments(all_rows: list[dict], symbols: list[str], single: bool, inf
     st.caption(f"Monthly investment limit (all stocks together): **{inr(info['limit'], 0)}** | "
                f"Per-stock monthly limit: **{inr(info['stock_limit'], 0) if info['stock_limit'] else 'none'}** | "
                f"Per-stock daily limit: **{inr(info['daily_limit'], 0) if info['daily_limit'] else 'none'}** | "
-               f"Buys cut short by a limit: **{info['held_back']}**")
+               f"Buys cut short by a limit: **{info['held_back']}**"
+               + (" | Day 1 is set, so limits start from the 2nd month" if info.get('day1') or info.get('day1_total') else ""))
     c1, c2 = st.columns(2)
     freq = c1.selectbox("Group by", ["Day", "Month"], index=1, key="inv_freq")
     if single:
