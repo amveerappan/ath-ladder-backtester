@@ -27,6 +27,10 @@ _CHECKS = {
     "ladder.rolling": ["scan_windows", "one_year_fits", "window_end"],
     "ladder.history": ["add_entry", "clear_history", "load_history"],
 }
+_PARAMS = {   # (module, function) -> parameters it must accept; catches a half-updated deployment
+    ("ladder.rolling", "scan_windows"): ["daily_limit", "day1"],
+    ("ladder.backtest", "run_portfolio"): ["stock_daily_limit", "day1_investment"],
+}
 _problems = []
 for _mod, _names in _CHECKS.items():
     try:
@@ -44,6 +48,16 @@ for _mod, _names in _CHECKS.items():
     if _missing:
         _problems.append(f"**{_mod}** is out of date (file: `{getattr(_m, '__file__', '?')}`). "
                          f"Missing: `{', '.join(_missing)}`")
+import inspect
+for (_mod, _fn), _need in _PARAMS.items():
+    try:
+        _have = inspect.signature(getattr(importlib.import_module(_mod), _fn)).parameters
+        _lack = [n for n in _need if n not in _have]
+        if _lack:
+            _problems.append(f"**{_mod}.{_fn}** is out of date: it lacks `{', '.join(_lack)}`. "
+                             f"Replace `ladder/{_mod.split('.')[-1]}.py` with the latest version.")
+    except Exception:
+        pass
 if _problems:
     st.set_page_config(page_title="OK Soldier ATH BackTester", layout="wide")
     st.error("Some files in the `ladder/` folder are out of date or broken. Replace them with the latest versions:")
@@ -272,7 +286,8 @@ def run_scan(mode: str, raw: str, start_date: date, end_date: date, balance: flo
         st.stop()
     bar = st.progress(0.0, text="Testing 1-year windows...")
     top, tried, traded = scan_windows(
-        p["data"], p["symbols"], start_date, end_date, balance, p["cfg"], monthly_limit, stock_limit, daily_limit, day1, mode,
+        p["data"], p["symbols"], start_date, end_date, balance, p["cfg"], monthly_limit, stock_limit,
+        daily_limit=daily_limit, day1=day1, mode=mode,
         progress=lambda i, n: bar.progress(i / n, text=f"Testing 1-year windows... {i}/{n}"))
     bar.empty()
     return dict(kind="scan", mode=mode, raw=raw, symbols=p["symbols"], errors=p["errors"], top=top,
