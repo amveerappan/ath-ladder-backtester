@@ -34,11 +34,20 @@ class Bar(NamedTuple):
 
 
 def _history(yahoo_symbol: str, start: str | None, auto_adjust: bool, retries: int = 2):
-    """Daily history from `start` (YYYY-MM-DD), or the full history when `start` is None."""
+    """Daily history from `start` (YYYY-MM-DD), or the full history when `start` is None.
+
+    Ask Yahoo Finance for corporate-action-aware, repaired history. `repair=True` lets
+    yfinance correct certain split/dividend-related price anomalies where supported.
+    """
     span = {"period": "max"} if start is None else {"start": start}
     for attempt in range(retries):
         try:
-            df = yf.Ticker(yahoo_symbol).history(auto_adjust=auto_adjust, **span)
+            df = yf.Ticker(yahoo_symbol).history(
+                auto_adjust=auto_adjust,
+                actions=True,
+                repair=True,
+                **span,
+            )
             if df is not None and not df.empty:
                 return df
         except Exception:
