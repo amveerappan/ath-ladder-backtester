@@ -1,4 +1,5 @@
 """Run the strategy over all stocks day by day (shared monthly limit, priority by days since ATH)."""
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,6 +42,7 @@ def run_portfolio(
     monthly_limit: float | None = None,
     stock_monthly_limit: float | None = None,
     stock_daily_limit: float | None = None,
+    day1_investment: float | None = None,
 ) -> tuple[list[dict], list[Summary], list[str], dict]:
     """Returns (rows, summaries, errors, info).
 
@@ -50,6 +52,8 @@ def run_portfolio(
     (default: cfg.monthly_limit_multiple x balance). `stock_monthly_limit` (default: none) also caps what
     a single stock may take per calendar month, and `stock_daily_limit` (default: none) caps what a single stock may take on one day; a rung that hits either cap is bought in part and its
     rest waits for the following days / month while the price is still at that rung.
+    `day1_investment` (default: none) is an extra amount per stock bought at the close of its first bar in the
+    window, outside the ladder and outside every limit; it comes out of the stock's balance.
     """
     limit = monthly_limit if monthly_limit and monthly_limit > 0 else cfg.monthly_limit_multiple * balance
     peak = (lambda b: b.high) if cfg.price_mode == "intraday" else (lambda b: b.close)
@@ -74,12 +78,33 @@ def run_portfolio(
             rows=[], flows=[], trades=0,
         )
 
+    def log_row(sym, d, bar, st, action, shares, amount, reason):
+        return {
+            "Stock": sym,
+            "Date": d.date(),
+            "Action": action,
+            "Close": bar.close,
+            "ATH": st.ath,
+            "ATHDiff": (bar.close / st.ath - 1.0) * 100.0 if st.ath > 0 else 0.0,
+            "DaysSinceATH": st.days_since_ath(d),
+            "UnitsBought": shares,
+            "NewInvestment": amount,
+            "BaseAllocation": st.allocation,
+            "InvestedAmount": st.invested,
+            "RemainAmount": st.cash,
+            "CurrentValue": st.value(bar.close),
+            "UnrealizedP&L": st.pnl(bar.close),
+            "P&L%": st.pnl_pct(bar.close),
+            "Reason": reason,
+        }
+
     order = {s: i for i, s in enumerate(symbols)}
     dates = sorted({b.date for s in stocks.values() for b in s["window"]})
     spent: dict[tuple[int, int], float] = defaultdict(float)
     spent_stock: dict[tuple[str, int, int], float] = defaultdict(float)
     stock_cap = stock_monthly_limit if stock_monthly_limit and stock_monthly_limit > 0 else float('inf')
     day_cap = stock_daily_limit if stock_daily_limit and stock_daily_limit > 0 else float('inf')
+    day1 = day1_investment if day1_investment and day1_investment > 0 else 0.0
     held_back = 0
 
     for d in dates:
@@ -88,6 +113,17 @@ def run_portfolio(
         today.sort(key=lambda sym: (stocks[sym]["state"].days_since_ath(d), order[sym]))
         for sym in today:
             s, st, bar = stocks[sym], stocks[sym]["state"], stocks[sym]["by_date"][d]
+            if day1 and "day1" not in s:                  # first bar of the window: the separate Day 1 purchase
+                s["day1"] = True
+                n = math.floor(min(day1, st.cash) / bar.close) if bar.close > 0 else 0
+                if n >= 1:
+                    cost = n * bar.close
+                    st.cash -= cost
+                    st.shares += n
+                    st.invested += cost
+                    s["trades"] += 1
+                    s["flows"].append((d, -cost))
+                    s["rows"].append(log_row(sym, d, bar, st, "BUY", n, cost, "Day 1 initial investment"))
             room = min(limit - spent[month], stock_cap - spent_stock[(sym, *month)], day_cap)   # one step per stock per day
             dec = step(st, bar, cfg, room)
             held_back += dec.capped
@@ -96,24 +132,7 @@ def run_portfolio(
                 spent_stock[(sym, *month)] += dec.amount
                 s["trades"] += 1
                 s["flows"].append((d, -dec.amount))
-            s["rows"].append({
-                "Stock": sym,
-                "Date": d.date(),
-                "Action": dec.action,
-                "Close": bar.close,
-                "ATH": st.ath,
-                "ATHDiff": (bar.close / st.ath - 1.0) * 100.0 if st.ath > 0 else 0.0,
-                "DaysSinceATH": st.days_since_ath(d),
-                "UnitsBought": dec.shares,
-                "NewInvestment": dec.amount,
-                "BaseAllocation": st.allocation,
-                "InvestedAmount": st.invested,
-                "RemainAmount": st.cash,
-                "CurrentValue": st.value(bar.close),
-                "UnrealizedP&L": st.pnl(bar.close),
-                "P&L%": st.pnl_pct(bar.close),
-                "Reason": dec.reason,
-            })
+            s["rows"].append(log_row(sym, d, bar, st, dec.action, dec.shares, dec.amount, dec.reason))
 
     rows: list[dict] = []
     summaries: list[Summary] = []
@@ -132,5 +151,5 @@ def run_portfolio(
             value=st.value(last.close), pnl=st.pnl(last.close), pnl_pct=st.pnl_pct(last.close),
             xirr=xirr(flows) if st.invested > 0 else None, flows=flows,
         ))
-    info = dict(limit=limit, stock_limit=None if stock_cap == float('inf') else stock_cap, daily_limit=None if day_cap == float('inf') else day_cap, held_back=held_back, spent={f"{y}-{m:02d}": v for (y, m), v in sorted(spent.items())})
+    info = dict(limit=limit, stock_limit=None if stock_cap == float('inf') else stock_cap, daily_limit=None if day_cap == float('inf') else day_cap, day1=day1 or None, held_back=held_back, spent={f"{y}-{m:02d}": v for (y, m), v in sorted(spent.items())})
     return rows, summaries, errors, info

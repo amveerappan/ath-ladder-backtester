@@ -42,6 +42,7 @@ def scan_windows(
     monthly_limit: float | None,
     stock_limit: float | None,
     daily_limit: float | None,
+    day1: float | None,
     mode: str,                                           # "drawdown" or "runup"
     top: int = 10,
     progress: Callable[[int, int], None] | None = None,
@@ -56,7 +57,7 @@ def scan_windows(
     for i, (ws, we) in enumerate(wins, 1):
         _, summaries, _, _ = run_portfolio(
             data, symbols, datetime.combine(ws, datetime.min.time()), datetime.combine(we, datetime.min.time()),
-            balance, cfg, monthly_limit, stock_limit, daily_limit)
+            balance, cfg, monthly_limit, stock_limit, daily_limit, day1)
         if progress and (i % 10 == 0 or i == len(wins)):
             progress(i, len(wins))
         invested = sum(s.invested for s in summaries)
