@@ -43,6 +43,6 @@ class Config:
     rebase_mode: str = "remaining"      # "remaining" | "original" (cycle base on new ATH)
     lookback_days: int = 0              # history before start used to seed the ATH; 0 = full history,
                                         # so the ATH is a true all-time high
-    auto_adjust: bool = False           # False: do not dividend-adjust prices. Split/bonus actions are
-                                        # separately normalized to the latest share basis in data.py.
+    auto_adjust: bool = False           # False: split-adjusted prices as actually traded (no dividend
+                                        # back-adjustment, so whole-share counts are realistic)
     monthly_limit_multiple: float = 100.0  # default monthly investment limit = this x the base allocation
