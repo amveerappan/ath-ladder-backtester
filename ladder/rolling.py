@@ -52,6 +52,8 @@ def scan_both(
     Windows in which nothing was bought are ignored (they have no profit % to rank).
     """
     wins = windows(start, end)
+    if not wins:
+        raise ValueError("The date range must cover at least 1 year (start date to the day before its next anniversary).")
     results = []
     for i, (ws, we) in enumerate(wins, 1):
         _, summaries, _, _ = run_portfolio(
