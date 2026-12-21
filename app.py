@@ -28,8 +28,8 @@ _CHECKS = {
     "ladder.history": ["add_entry", "clear_history", "load_history"],
 }
 _PARAMS = {   # (module, function) -> parameters it must accept; catches a half-updated deployment
-    ("ladder.rolling", "scan_both"): ["daily_limit", "day1"],
-    ("ladder.backtest", "run_portfolio"): ["stock_daily_limit", "day1_investment"],
+    ("ladder.rolling", "scan_both"): ["daily_limit", "day1", "day1_total"],
+    ("ladder.backtest", "run_portfolio"): ["stock_daily_limit", "day1_investment", "day1_total"],
 }
 _problems = []
 for _mod, _names in _CHECKS.items():
@@ -173,11 +173,18 @@ with tab_run:
                 help="Most a single stock may buy on any one day; the rest of a rung waits for the following days. "
                      "Filled in automatically from the per-stock monthly limit (you can change it) and cannot be "
                      "higher than that limit.")
-            day1_investment = st.number_input(
+            f1, f2 = st.columns(2)
+            day1_investment = f2.number_input(
                 "🚀 Day 1 initial investment (per stock, optional)", min_value=0.0, value=None, step=5_000.0,
                 placeholder="Default: none",
                 help="Bought at the close of the first trading day of the period, separately from the ladder. "
-                     "It comes out of the Initial Balance and is not held back by any investment limit.")
+                     "It comes out of the Initial Balance and is held to the per-stock monthly limit.")
+            day1_total_input = f1.number_input(
+                "💼 Day 1 initial investment total (all stocks, optional)", min_value=0.0, value=None,
+                step=50_000.0, placeholder="Default: none",
+                help="Day 1 budget for all stocks together. On its own it is split equally between the stocks. "
+                     "With the per-stock figure also filled in, each stock gets that amount, fewest days since ATH "
+                     "first, until this total is used up. The per-stock monthly limit still applies.")
             strict_stall = st.checkbox(
                 "Apply 'Max Days below ATH' to the first buy too", value=True,
                 help="On: no buy at all (including the first entry) while the stock is more than Max Days below its ATH. "
@@ -261,12 +268,13 @@ def prepare(raw: str, start_date: date, end_date: date, max_days: int, strict_st
 
 def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
             monthly_limit: float | None, stock_limit: float | None, daily_limit: float | None, day1: float | None,
-            show_all: bool, show_charts: bool, strict_stall: bool = True) -> dict:
+            day1_total: float | None, show_all: bool, show_charts: bool, strict_stall: bool = True) -> dict:
     """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
     p = prepare(raw, start_date, end_date, max_days, strict_stall)
     end = datetime.combine(end_date, datetime.min.time())
     all_rows, summaries, run_errors, info = run_portfolio(
-        p["data"], p["symbols"], p["start"], end, balance, p["cfg"], monthly_limit, stock_limit, daily_limit, day1)
+        p["data"], p["symbols"], p["start"], end, balance, p["cfg"], monthly_limit, stock_limit, daily_limit, day1,
+        day1_total)
     errors = p["errors"] + run_errors
     if not summaries:
         st.error("No stocks succeeded. " + " | ".join(errors))
@@ -278,7 +286,7 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
 
 def run_scan(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
              monthly_limit: float | None, stock_limit: float | None, daily_limit: float | None,
-             day1: float | None, config: dict, strict_stall: bool = True) -> dict:
+             day1: float | None, day1_total: float | None, config: dict, strict_stall: bool = True) -> dict:
     """Drawdown + run-up test: backtest every 1-year window in the range once and keep the top 10 of each."""
     p = prepare(raw, start_date, end_date, max_days, strict_stall, min_one_year=True)
     if not p["data"]:
@@ -294,7 +302,7 @@ def run_scan(raw: str, start_date: date, end_date: date, balance: float, max_day
 
     top_down, top_up, tried, traded = scan_both(
         p["data"], p["symbols"], start_date, end_date, balance, p["cfg"], monthly_limit, stock_limit,
-        daily_limit=daily_limit, day1=day1,
+        daily_limit=daily_limit, day1=day1, day1_total=day1_total,
         progress=on_progress)
     bar.empty()
     return dict(kind="scan", mode="both", raw=raw, symbols=p["symbols"], errors=p["errors"], top_down=top_down,
@@ -379,7 +387,7 @@ def draw_investments(all_rows: list[dict], symbols: list[str], single: bool, inf
     show_table(tbl, {"Buys": "inr0", "Units": "inr0", "Invested": "inr2"}, key=f"inv_tbl_{pick}_{freq}")
 
 
-def config_dict(raw, balance, max_days, monthly_limit, stock_limit, daily_limit, day1, strict_stall) -> dict:
+def config_dict(raw, balance, max_days, monthly_limit, stock_limit, daily_limit, day1, day1_total, strict_stall) -> dict:
     """The settings a run used, as ordered label -> text (shown on the ribbon and saved with the test)."""
     money = lambda v, none: inr(v, 0) if v else none
     return {
@@ -389,6 +397,7 @@ def config_dict(raw, balance, max_days, monthly_limit, stock_limit, daily_limit,
         "Per stock per month": money(stock_limit, "no limit"),
         "Per stock per day": money(daily_limit, "no limit"),
         "Day 1 investment (per stock)": money(day1, "none"),
+        "Day 1 investment (total)": money(day1_total, "none"),
         "Max days applies to first buy": "yes" if strict_stall else "no",
         "Ladder": DEFAULT_LADDER,
     }
@@ -618,6 +627,18 @@ try:
             st.error(f"Day 1 initial investment ({inr(day1, 0)}) cannot be more than the Initial Balance "
                      f"({inr(balance, 0)}).")
             st.stop()
+        day1_total = float(day1_total_input) if day1_total_input else None
+        n_stocks = 1
+        if day1_total and symbol_input.strip().upper() == ALL_STOCKS_KEYWORD:
+            try:
+                n_stocks = len(load_symbols(STOCKS_FILE))
+            except Exception:
+                n_stocks = 0                          # prepare() reports the file problem
+        if day1_total and n_stocks and day1_total > balance * n_stocks:
+            st.session_state.pop("_rerun_for_daily", None)
+            st.error(f"Day 1 initial investment total ({inr(day1_total, 0)}) cannot be more than the Initial Balance "
+                     f"of all stocks together ({inr(balance * n_stocks, 0)}).")
+            st.stop()
         if test_btn and not one_year_fits(start_date, end_date):
             st.session_state.pop("_rerun_for_daily", None)
             st.session_state.pop("result", None)
@@ -629,13 +650,13 @@ try:
         st.session_state.pop("result", None)          # a failed run must not leave the old result on screen
         raw_symbol = symbol_input.strip().upper()
         common = (raw_symbol, start_date, end_date, float(balance), int(max_days),
-                  float(monthly_limit) if monthly_limit else None, month_cap, day_cap, day1)
+                  float(monthly_limit) if monthly_limit else None, month_cap, day_cap, day1, day1_total)
         if run_btn:
             st.session_state["result"] = run_all(*common, bool(show_all), bool(show_charts),
                                                  strict_stall=bool(strict_stall))
         else:
             cfg_used = config_dict(raw_symbol, balance, max_days, monthly_limit, month_cap, day_cap, day1,
-                                   strict_stall)
+                                   day1_total, strict_stall)
             res = run_scan(*common, config=cfg_used,
                            strict_stall=bool(strict_stall))
             st.session_state["result"] = res
