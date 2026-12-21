@@ -122,6 +122,9 @@ st.markdown(
 st.title("OK Soldier ATH BackTester")
 st.caption("Enter an Indian (NSE/BSE) or global ticker.")
 
+if "_daily_next" in st.session_state:        # auto-fill chosen on the previous run, applied before the widget is drawn
+    st.session_state["stock_daily_limit"] = st.session_state.pop("_daily_next")
+
 with st.form("backtest_form"):
     st.markdown("<div class='ath-form-title'>⚙️ Backtest Setup</div>", unsafe_allow_html=True)
     c1, c2 = st.columns(2)
@@ -140,10 +143,17 @@ with st.form("backtest_form"):
             "🗓️ Max investment per month (all stocks together)", min_value=0.0, value=None, step=100_000.0,
             placeholder="Default: 100 × base amount",
             help="Buys are made in order of fewest days since ATH until this monthly total is reached.")
-        stock_limit = st.number_input(
+        l1, l2 = st.columns(2)
+        stock_limit = l1.number_input(
             "📊 Max investment per stock per month (optional)", min_value=0.0, value=None, step=5_000.0,
             placeholder="Default: no limit",
             help="Once a stock has taken this much in a calendar month, the rest of its buys wait for next month.")
+        stock_daily_limit = l2.number_input(
+            "📆 Max investment per stock per day (optional)", min_value=0.0, value=None, step=5_000.0,
+            key="stock_daily_limit", placeholder="Default: same as the monthly figure",
+            help="Most a single stock may buy on any one day; the rest of a rung waits for the following days. "
+                 "Filled in automatically from the per-stock monthly limit (you can change it) and cannot be "
+                 "higher than that limit.")
         strict_stall = st.checkbox(
             "Apply 'Max Days below ATH' to the first buy too", value=True,
             help="On: no buy at all (including the first entry) while the stock is more than Max Days below its ATH. "
@@ -226,13 +236,13 @@ def prepare(raw: str, start_date: date, end_date: date, max_days: int, strict_st
 
 
 def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
-            monthly_limit: float | None, stock_limit: float | None, show_all: bool, show_charts: bool,
-            strict_stall: bool = True) -> dict:
+            monthly_limit: float | None, stock_limit: float | None, daily_limit: float | None,
+            show_all: bool, show_charts: bool, strict_stall: bool = True) -> dict:
     """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
     p = prepare(raw, start_date, end_date, max_days, strict_stall)
     end = datetime.combine(end_date, datetime.min.time())
     all_rows, summaries, run_errors, info = run_portfolio(
-        p["data"], p["symbols"], p["start"], end, balance, p["cfg"], monthly_limit, stock_limit)
+        p["data"], p["symbols"], p["start"], end, balance, p["cfg"], monthly_limit, stock_limit, daily_limit)
     errors = p["errors"] + run_errors
     if not summaries:
         st.error("No stocks succeeded. " + " | ".join(errors))
@@ -243,7 +253,8 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
 
 
 def run_scan(mode: str, raw: str, start_date: date, end_date: date, balance: float, max_days: int,
-             monthly_limit: float | None, stock_limit: float | None, strict_stall: bool = True) -> dict:
+             monthly_limit: float | None, stock_limit: float | None, daily_limit: float | None,
+             strict_stall: bool = True) -> dict:
     """Drawdown / run-up test: backtest every 1-year window in the range and keep the top 10."""
     p = prepare(raw, start_date, end_date, max_days, strict_stall, min_one_year=True)
     if not p["data"]:
@@ -251,7 +262,7 @@ def run_scan(mode: str, raw: str, start_date: date, end_date: date, balance: flo
         st.stop()
     bar = st.progress(0.0, text="Testing 1-year windows...")
     top, tried, traded = scan_windows(
-        p["data"], p["symbols"], start_date, end_date, balance, p["cfg"], monthly_limit, stock_limit, mode,
+        p["data"], p["symbols"], start_date, end_date, balance, p["cfg"], monthly_limit, stock_limit, daily_limit, mode,
         progress=lambda i, n: bar.progress(i / n, text=f"Testing 1-year windows... {i}/{n}"))
     bar.empty()
     return dict(kind="scan", mode=mode, raw=raw, symbols=p["symbols"], errors=p["errors"], top=top,
@@ -304,6 +315,7 @@ def draw_investments(all_rows: list[dict], symbols: list[str], single: bool, inf
     """Day-wise / month-wise investment bars: one stock's detail, or the sum across all stocks."""
     st.caption(f"Monthly investment limit (all stocks together): **{inr(info['limit'], 0)}** | "
                f"Per-stock monthly limit: **{inr(info['stock_limit'], 0) if info['stock_limit'] else 'none'}** | "
+               f"Per-stock daily limit: **{inr(info['daily_limit'], 0) if info['daily_limit'] else 'none'}** | "
                f"Buys cut short by a limit: **{info['held_back']}**")
     c1, c2 = st.columns(2)
     freq = c1.selectbox("Group by", ["Day", "Month"], index=1, key="inv_freq")
@@ -474,10 +486,24 @@ BUSY_OVERLAY = """
 busy = st.empty()
 try:
     if run_btn or dd_btn or ru_btn:
+        month_cap = float(stock_limit) if stock_limit else None
+        day_cap = float(stock_daily_limit) if stock_daily_limit else None
+        if day_cap is None or day_cap == st.session_state.get("_daily_auto"):
+            day_cap = month_cap                       # empty / still the auto-filled value: follow the monthly figure
+            st.session_state["_daily_auto"] = day_cap
+        if day_cap != (float(stock_daily_limit) if stock_daily_limit else None):
+            st.session_state["_daily_next"] = day_cap   # show the auto-filled value in the box
+            st.session_state["_rerun_for_daily"] = True
+        if day_cap and month_cap and day_cap > month_cap:
+            st.session_state.pop("_rerun_for_daily", None)
+            st.session_state.pop("_daily_next", None)
+            st.error("Max investment per stock per day cannot be more than Max investment per stock per month "
+                     f"({inr(day_cap, 0)} > {inr(month_cap, 0)}).")
+            st.stop()
         busy.markdown(BUSY_OVERLAY, unsafe_allow_html=True)
         st.session_state.pop("result", None)          # a failed run must not leave the old result on screen
         common = (symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
-                  float(monthly_limit) if monthly_limit else None, float(stock_limit) if stock_limit else None)
+                  float(monthly_limit) if monthly_limit else None, month_cap, day_cap)
         if run_btn:
             st.session_state["result"] = run_all(*common, bool(show_all), bool(show_charts),
                                                  strict_stall=bool(strict_stall))
@@ -486,5 +512,7 @@ try:
                                                   strict_stall=bool(strict_stall))
     if "result" in st.session_state:
         render(st.session_state["result"])
+    if st.session_state.pop("_rerun_for_daily", False):
+        st.rerun()                                    # redraw the form so the auto-filled daily limit shows
 finally:
     busy.empty()                                      # also clears the overlay if the run stops on an error
