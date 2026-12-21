@@ -59,7 +59,7 @@ def rank_buckets(summaries: list[Summary], attr: str, label: str, size: int = 10
         chunk = ordered[i:i + size]
         v = sum(getattr(x, attr) for x in chunk)
         out.append({"Stocks": f"{i + 1}-{i + len(chunk)}", label: v,
-                    f"% of {label}": v / total * 100.0 if abs(total) > EPS else 0.0})
+                    f"% of {label}": v / abs(total) * 100.0 if abs(total) > EPS else 0.0})
     return pd.DataFrame(out)
 
 

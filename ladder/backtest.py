@@ -121,6 +121,8 @@ def run_portfolio(
                     st.cash -= cost
                     st.shares += n
                     st.invested += cost
+                    if cfg.rebase_mode != "original":          # ladder sizes its rungs on what Day 1 left
+                        st.cycle_base = st.cash
                     s["trades"] += 1
                     s["flows"].append((d, -cost))
                     s["rows"].append(log_row(sym, d, bar, st, "BUY", n, cost, "Day 1 initial investment"))
