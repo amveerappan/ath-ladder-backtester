@@ -40,6 +40,7 @@ def run_portfolio(
     cfg: Config,
     monthly_limit: float | None = None,
     stock_monthly_limit: float | None = None,
+    stock_daily_limit: float | None = None,
 ) -> tuple[list[dict], list[Summary], list[str], dict]:
     """Returns (rows, summaries, errors, info).
 
@@ -47,7 +48,7 @@ def run_portfolio(
     order: fewest days since their ATH first. A buy only goes through while the total invested in
     that calendar month (all stocks together) stays within `monthly_limit`
     (default: cfg.monthly_limit_multiple x balance). `stock_monthly_limit` (default: none) also caps what
-    a single stock may take per calendar month; a rung that hits either cap is bought in part and its
+    a single stock may take per calendar month, and `stock_daily_limit` (default: none) caps what a single stock may take on one day; a rung that hits either cap is bought in part and its
     rest waits for the following days / month while the price is still at that rung.
     """
     limit = monthly_limit if monthly_limit and monthly_limit > 0 else cfg.monthly_limit_multiple * balance
@@ -78,6 +79,7 @@ def run_portfolio(
     spent: dict[tuple[int, int], float] = defaultdict(float)
     spent_stock: dict[tuple[str, int, int], float] = defaultdict(float)
     stock_cap = stock_monthly_limit if stock_monthly_limit and stock_monthly_limit > 0 else float('inf')
+    day_cap = stock_daily_limit if stock_daily_limit and stock_daily_limit > 0 else float('inf')
     held_back = 0
 
     for d in dates:
@@ -86,7 +88,7 @@ def run_portfolio(
         today.sort(key=lambda sym: (stocks[sym]["state"].days_since_ath(d), order[sym]))
         for sym in today:
             s, st, bar = stocks[sym], stocks[sym]["state"], stocks[sym]["by_date"][d]
-            room = min(limit - spent[month], stock_cap - spent_stock[(sym, *month)])
+            room = min(limit - spent[month], stock_cap - spent_stock[(sym, *month)], day_cap)   # one step per stock per day
             dec = step(st, bar, cfg, room)
             held_back += dec.capped
             if dec.action == "BUY":
@@ -130,5 +132,5 @@ def run_portfolio(
             value=st.value(last.close), pnl=st.pnl(last.close), pnl_pct=st.pnl_pct(last.close),
             xirr=xirr(flows) if st.invested > 0 else None, flows=flows,
         ))
-    info = dict(limit=limit, stock_limit=None if stock_cap == float('inf') else stock_cap, held_back=held_back, spent={f"{y}-{m:02d}": v for (y, m), v in sorted(spent.items())})
+    info = dict(limit=limit, stock_limit=None if stock_cap == float('inf') else stock_cap, daily_limit=None if day_cap == float('inf') else day_cap, held_back=held_back, spent={f"{y}-{m:02d}": v for (y, m), v in sorted(spent.items())})
     return rows, summaries, errors, info

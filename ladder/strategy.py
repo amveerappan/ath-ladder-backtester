@@ -153,7 +153,7 @@ def step(state: StockState, bar: Bar, cfg: Config, spend_cap: float = math.inf) 
             part.append((lvl, pct))
     if shares == 0:
         if capped:
-            return Decision("WAIT", f"Monthly investment limit reached{tag}", capped=True)
+            return Decision("WAIT", f"Investment limit reached{tag}", capped=True)
         return Decision("WAIT", f"Budget below 1 share{tag}")
 
     state.shares += shares
