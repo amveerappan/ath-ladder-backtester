@@ -250,6 +250,7 @@ def prepare(raw: str, start_date: date, end_date: date, max_days: int, strict_st
         for done, fut in enumerate(as_completed(futures), 1):
             sym = futures[fut]
             progress.progress(done / len(symbols), text=f"{sym} ({done}/{len(symbols)})")
+            set_busy(f"Downloading prices... {sym} ({done}/{len(symbols)})")
             try:
                 data[sym] = fut.result()
             except Exception as exc:
@@ -284,10 +285,17 @@ def run_scan(raw: str, start_date: date, end_date: date, balance: float, max_day
         st.error("No stocks succeeded. " + " | ".join(p["errors"]))
         st.stop()
     bar = st.progress(0.0, text="Testing 1-year windows...")
+    set_busy("Testing 1-year windows...")
+
+    def on_progress(i: int, n: int) -> None:
+        text = f"Testing 1-year windows... {i}/{n}"
+        bar.progress(i / n, text=text)
+        set_busy(text)
+
     top_down, top_up, tried, traded = scan_both(
         p["data"], p["symbols"], start_date, end_date, balance, p["cfg"], monthly_limit, stock_limit,
         daily_limit=daily_limit, day1=day1,
-        progress=lambda i, n: bar.progress(i / n, text=f"Testing 1-year windows... {i}/{n}"))
+        progress=on_progress)
     bar.empty()
     return dict(kind="scan", mode="both", raw=raw, symbols=p["symbols"], errors=p["errors"], top_down=top_down,
                 top_up=top_up, tried=tried, traded=traded, start_date=start_date, end_date=end_date,
@@ -406,29 +414,37 @@ def draw_history():
         return
     c1, c2 = st.columns([4, 1])
     c1.caption(f"Last {len(entries)} of 10 saved tests, newest first.")
-    if c2.button("🗑️ Clear history", key="clear_hist"):
-        clear_history()
-        st.rerun()
+    c2.button("🗑️ Clear history", key="clear_hist", on_click=clear_history)
     for i, e in enumerate(entries, 1):
-        kind = {"drawdown": "📉 Drawdown", "runup": "📈 Run-up"}.get(e["mode"], "📊 Drawdown & Run-up")
-        sd, ed = e["config_dates"]
-        with st.expander(f"{i}. {kind} test | {e['label']} | {sd} to {ed} | run on {e['ts']}", expanded=(i == 1)):
-            if e["traded"] == 0:
-                st.warning(f"No window had a buy ({e['tried']} windows tested).")
-                continue
-            st.success(scan_ribbon_text(e["mode"], e["label"], pd.to_datetime(sd, format="%d-%m-%Y"),
-                                        pd.to_datetime(ed, format="%d-%m-%Y"), e["tried"], e["traded"], e["config"]))
-            if "top" in e:                                  # test saved by an older, single-mode version
-                tables = [("down" if e["mode"] == "drawdown" else "up", e["top"])]
-            else:
-                tables = [("down", e["top_down"]), ("up", e["top_up"])]
-            for side, tbl in tables:
+        try:
+            draw_history_entry(i, e)
+        except Exception:
+            st.warning(f"{i}. This saved test could not be displayed (it may have been saved by an older version). "
+                       "Use Clear history to remove it.")
+
+
+def draw_history_entry(i: int, e: dict):
+    kind = {"drawdown": "📉 Drawdown", "runup": "📈 Run-up"}.get(e.get("mode"), "📊 Drawdown & Run-up")
+    sd, ed = e["config_dates"]
+    with st.expander(f"{i}. {kind} test | {e['label']} | {sd} to {ed} | run on {e['ts']}", expanded=(i == 1)):
+        if not e.get("traded"):
+            st.warning(f"No window had a buy ({e.get('tried', 0)} windows tested).")
+            return
+        st.success(scan_ribbon_text(e["mode"], e["label"], pd.to_datetime(sd, format="%d-%m-%Y"),
+                                    pd.to_datetime(ed, format="%d-%m-%Y"), e["tried"], e["traded"], e["config"]))
+        if "top" in e:                                      # test saved by an older, single-mode version
+            tables = [("down" if e["mode"] == "drawdown" else "up", e["top"])]
+        else:
+            tables = [("down", e["top_down"]), ("up", e["top_up"])]
+        cols = st.columns(len(tables))
+        for col, (side, tbl) in zip(cols, tables):
+            with col:
                 scan_section(tbl, side == "down", f"hist_{e['id']}_{side}")
 
 
 def scan_section(top: pd.DataFrame, down: bool, key: str):
-    banner(f"📉 Drawdown: top {len(top)} one-year windows, worst Profit % first" if down
-           else f"📈 Run-up: top {len(top)} one-year windows, best Profit % first")
+    banner(f"📉 Drawdown: top {len(top)}, worst Profit % first" if down
+           else f"📈 Run-up: top {len(top)}, best Profit % first")
     show_table(top, SCAN_FORMATS, SCAN_COLORED, key, sort_col="P&L %", ascending=down)
 
 
@@ -443,8 +459,11 @@ def render_scan(res: dict):
                                 res["traded"], res["config"]))
     excel_button({"Drawdown test": res["top_down"], "Run-up test": res["top_up"]},
                  f"{res['raw']}_drawdown_runup_test", "xl_scan")
-    scan_section(res["top_down"], True, "scan_down")
-    scan_section(res["top_up"], False, "scan_up")
+    left, right = st.columns(2)
+    with left:
+        scan_section(res["top_down"], True, "scan_down")
+    with right:
+        scan_section(res["top_up"], False, "scan_up")
     st.caption("Each window starts on a different calendar day and lasts exactly one year "
                "(e.g. 01-01-2020 to 31-12-2020, then 02-01-2020 to 01-01-2021, ...). "
                "Profit % is on the amount invested within that window; windows with no buys are ignored. "
@@ -546,7 +565,7 @@ def render(res: dict):
 
 # ----------------------------------------------------------------- main
 # Full-screen "please wait" overlay shown while a run is computing / rendering.
-BUSY_OVERLAY = """
+BUSY_TEMPLATE = """
 <style>
 @keyframes ath-spin { to { transform: rotate(360deg); } }
 .ath-busy { position: fixed; inset: 0; z-index: 999999; display: flex; align-items: center;
@@ -559,10 +578,18 @@ BUSY_OVERLAY = """
 <div class="ath-busy"><div class="ath-busy-card">
   <div class="ath-busy-spin"></div>
   <div style="font-weight:700;font-size:1.1rem">Processing&hellip;</div>
-  <div style="margin-top:6px;font-size:.95rem">Downloading prices and running the backtest(s).<br>
-  This can take a while for many stocks, please wait.</div>
+  <div style="margin-top:6px;font-size:.95rem;font-weight:600">__STATUS__</div>
+  <div style="margin-top:6px;font-size:.9rem">This can take a while for many stocks, please wait.</div>
 </div></div>
 """
+
+
+DEFAULT_BUSY_STATUS = "Downloading prices and running the backtest(s)."
+
+
+def set_busy(status: str = DEFAULT_BUSY_STATUS) -> None:
+    """(Re)draw the full-screen 'Processing' overlay with the current status line."""
+    busy.markdown(BUSY_TEMPLATE.replace("__STATUS__", status), unsafe_allow_html=True)
 
 # Results live in session_state so sorting (a widget outside the form) doesn't wipe them.
 busy = st.empty()
@@ -591,7 +618,14 @@ try:
             st.error(f"Day 1 initial investment ({inr(day1, 0)}) cannot be more than the Initial Balance "
                      f"({inr(balance, 0)}).")
             st.stop()
-        busy.markdown(BUSY_OVERLAY, unsafe_allow_html=True)
+        if test_btn and not one_year_fits(start_date, end_date):
+            st.session_state.pop("_rerun_for_daily", None)
+            st.session_state.pop("result", None)
+            st.error(f"Drawdown & Run-up test needs at least 1 year between the start and end date. "
+                     f"A start of {start_date:%d-%m-%Y} needs an end date of {window_end(start_date):%d-%m-%Y} or later "
+                     f"(you chose {end_date:%d-%m-%Y}).")
+            st.stop()
+        set_busy()
         st.session_state.pop("result", None)          # a failed run must not leave the old result on screen
         raw_symbol = symbol_input.strip().upper()
         common = (raw_symbol, start_date, end_date, float(balance), int(max_days),
