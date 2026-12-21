@@ -32,7 +32,7 @@ def windows(start: date, end: date) -> list[tuple[date, date]]:
     return out
 
 
-def scan_windows(
+def scan_both(
     data: dict[str, tuple[str, list[Bar]]],
     symbols: list[str],
     start: date,
@@ -43,11 +43,10 @@ def scan_windows(
     stock_limit: float | None,
     daily_limit: float | None,
     day1: float | None,
-    mode: str,                                           # "drawdown" or "runup"
     top: int = 10,
     progress: Callable[[int, int], None] | None = None,
-) -> tuple[pd.DataFrame, int, int]:
-    """Backtest every 1-year window and return (top-N frame, windows tried, windows with at least one buy).
+) -> tuple[pd.DataFrame, pd.DataFrame, int, int]:
+    """Backtest every 1-year window once and return (drawdown top-N, run-up top-N, windows tried, windows with buys).
 
     Ranked by Profit % on the invested amount: drawdown = most negative first, run-up = most positive first.
     Windows in which nothing was bought are ignored (they have no profit % to rank).
@@ -74,7 +73,11 @@ def scan_windows(
         })
     cols = ["Start", "End", "Stocks traded", "Trades", "Invested", "Value", "P&L", "P&L %", "XIRR"]
     df = pd.DataFrame(results, columns=cols)
-    df = df.sort_values("P&L %", ascending=(mode == "drawdown"), kind="mergesort").head(top).reset_index(drop=True)
     df["XIRR"] = df["XIRR"].astype(float)
-    df.insert(0, "Rank", range(1, len(df) + 1))
-    return df, len(wins), len(results)
+
+    def ranked(ascending: bool) -> pd.DataFrame:
+        out = df.sort_values("P&L %", ascending=ascending, kind="mergesort").head(top).reset_index(drop=True)
+        out.insert(0, "Rank", range(1, len(out) + 1))
+        return out
+
+    return ranked(True), ranked(False), len(wins), len(results)

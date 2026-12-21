@@ -7,6 +7,7 @@ import pandas as pd
 
 HISTORY_FILE = Path(__file__).resolve().parent.parent / "scan_history.json"
 MAX_ENTRIES = 10
+TABLE_KEYS = ("top_down", "top_up", "top")      # "top" = single-mode tests saved by older versions
 
 
 def load_history() -> list[dict]:
@@ -18,11 +19,15 @@ def load_history() -> list[dict]:
     out = []
     for e in raw if isinstance(raw, list) else []:
         try:
-            top = pd.DataFrame(e["top"])
-            for c in ("Start", "End"):
-                if c in top.columns:
-                    top[c] = pd.to_datetime(top[c]).dt.date
-            out.append({**e, "top": top})
+            tables = {}
+            for key in TABLE_KEYS:
+                if key in e:
+                    t = pd.DataFrame(e[key])
+                    for c in ("Start", "End"):
+                        if c in t.columns:
+                            t[c] = pd.to_datetime(t[c]).dt.date
+                    tables[key] = t
+            out.append({**e, **tables})
         except Exception:
             continue
     return out[:MAX_ENTRIES]
@@ -31,11 +36,15 @@ def load_history() -> list[dict]:
 def _write(entries: list[dict]) -> None:
     ser = []
     for e in entries:
-        top = e["top"].copy()
-        for c in ("Start", "End"):
-            if c in top.columns:
-                top[c] = [d.isoformat() for d in top[c]]
-        ser.append({**e, "top": json.loads(top.to_json(orient="records"))})
+        item = dict(e)
+        for key in TABLE_KEYS:
+            if key in item:
+                t = item[key].copy()
+                for c in ("Start", "End"):
+                    if c in t.columns:
+                        t[c] = [d.isoformat() for d in t[c]]
+                item[key] = json.loads(t.to_json(orient="records"))
+        ser.append(item)
     HISTORY_FILE.write_text(json.dumps(ser, indent=1), encoding="utf-8")
 
 
