@@ -45,6 +45,7 @@ def scan_both(
     day1: float | None,
     top: int = 10,
     progress: Callable[[int, int], None] | None = None,
+    day1_total: float | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, int, int]:
     """Backtest every 1-year window once and return (drawdown top-N, run-up top-N, windows tried, windows with buys).
 
@@ -58,7 +59,7 @@ def scan_both(
     for i, (ws, we) in enumerate(wins, 1):
         _, summaries, _, _ = run_portfolio(
             data, symbols, datetime.combine(ws, datetime.min.time()), datetime.combine(we, datetime.min.time()),
-            balance, cfg, monthly_limit, stock_limit, daily_limit, day1)
+            balance, cfg, monthly_limit, stock_limit, daily_limit, day1, day1_total)
         if progress and (i % 10 == 0 or i == len(wins)):
             progress(i, len(wins))
         invested = sum(s.invested for s in summaries)
