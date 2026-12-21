@@ -135,7 +135,7 @@ def step(state: StockState, bar: Bar, cfg: Config, spend_cap: float = math.inf) 
         px = _fill_price(lvl, bar, state.ath, cfg)
         want = min(cash, max(0.0, state.cycle_base * pct - state.partial.get(lvl, 0.0)))
         n_want = math.floor(want / px)               # whole shares only
-        n = min(n_want, math.floor(max(room, 0.0) / px))
+        n = math.floor(min(n_want, max(room, 0.0) / px))     # room is infinite when no limit applies
         if n < n_want:
             capped = True                            # a monthly limit cut this rung short
         if n < 1:

@@ -58,8 +58,9 @@ def run_portfolio(
     `day1_total` (default: none) is the Day 1 budget for all stocks together. On its own it is split equally
     between the stocks; with `day1_investment` also set, each stock gets that amount, in priority order, until
     the total is used up.
-    Day 1 buys are held to `stock_monthly_limit` and count towards it; the all-stocks monthly limit and the
-    daily limit do not apply to them.
+    When either Day 1 figure is set, `monthly_limit`, `stock_monthly_limit` and `stock_daily_limit` start from
+    the 2nd calendar month: none of them applies to any buy in the month of `start`. A stock whose first bar
+    comes later has its Day 1 buy held to `stock_monthly_limit`.
     """
     limit = monthly_limit if monthly_limit and monthly_limit > 0 else cfg.monthly_limit_multiple * balance
     peak = (lambda b: b.high) if cfg.price_mode == "intraday" else (lambda b: b.close)
@@ -118,6 +119,8 @@ def run_portfolio(
 
     for d in dates:
         month = (d.year, d.month)
+        free = bool(day1_each) and month == (start.year, start.month)      # Day 1 set: no limits in the 1st month
+        month_limit, month_stock_cap, today_cap = (float('inf'),) * 3 if free else (limit, stock_cap, day_cap)
         today = [sym for sym in stocks if d in stocks[sym]["by_date"]]
         today.sort(key=lambda sym: (stocks[sym]["state"].days_since_ath(d), order[sym]))
         for sym in today:
@@ -125,7 +128,7 @@ def run_portfolio(
             if day1_each and "day1" not in s:             # first bar of the window: the separate Day 1 purchase
                 s["day1"] = True
                 want = min(day1_each, day1_left, st.cash)
-                month_room = max(0.0, stock_cap - spent_stock[(sym, *month)])
+                month_room = max(0.0, month_stock_cap - spent_stock[(sym, *month)])
                 n = math.floor(min(want, month_room) / bar.close) if bar.close > 0 else 0
                 limited = bar.close > 0 and n < math.floor(want / bar.close)     # the monthly limit cut it short
                 held_back += limited
@@ -142,7 +145,7 @@ def run_portfolio(
                     s["flows"].append((d, -cost))
                     reason = "Day 1 initial investment" + (" | cut by the per-stock monthly limit" if limited else "")
                     s["rows"].append(log_row(sym, d, bar, st, "BUY", n, cost, reason))
-            room = min(limit - spent[month], stock_cap - spent_stock[(sym, *month)], day_cap)   # one step per stock per day
+            room = min(month_limit - spent[month], month_stock_cap - spent_stock[(sym, *month)], today_cap)   # one step per stock per day
             dec = step(st, bar, cfg, room)
             held_back += dec.capped
             if dec.action == "BUY":
