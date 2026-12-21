@@ -25,6 +25,7 @@ _CHECKS = {
     "ladder.metrics": ["xirr"],
     "ladder.symbols": ["load_symbols"],
     "ladder.rolling": ["scan_windows", "one_year_fits", "window_end"],
+    "ladder.history": ["add_entry", "clear_history", "load_history"],
 }
 _problems = []
 for _mod, _names in _CHECKS.items():
@@ -56,6 +57,7 @@ from ladder.config import DEFAULT_LADDER, EPS, LADDER_PRESETS, Config
 from ladder.data import IST, fetch_bars, market_is_open, price_freshness_key
 from ladder.metrics import xirr
 from ladder.symbols import load_symbols
+from ladder.history import add_entry, clear_history, load_history
 from ladder.rolling import one_year_fits, scan_windows, window_end
 from ladder.grid import show_table
 from ladder.tables import (
@@ -125,47 +127,55 @@ st.caption("Enter an Indian (NSE/BSE) or global ticker.")
 if "_daily_next" in st.session_state:        # auto-fill chosen on the previous run, applied before the widget is drawn
     st.session_state["stock_daily_limit"] = st.session_state.pop("_daily_next")
 
-with st.form("backtest_form"):
-    st.markdown("<div class='ath-form-title'>⚙️ Backtest Setup</div>", unsafe_allow_html=True)
-    c1, c2 = st.columns(2)
-    symbol_input = c1.text_input("📈 Stock Name / Ticker", value="NSE:APOLLO",
-                                 placeholder="e.g. NSE:SANSERA, AAPL")
-    d1, d2 = c2.columns(2)
-    start_date = d1.date_input("📅 Start Date", value=date(2026, 1, 1),
-                               max_value=date.today(), format="DD/MM/YYYY")
-    end_date = d2.date_input("📅 End Date", value=date.today(),
-                             max_value=date.today(), format="DD/MM/YYYY")
-    with st.expander("🛠️ Advanced Settings (Optional)"):
-        a1, a2 = st.columns(2)
-        balance = a1.number_input("💰 Initial Balance (per stock)", min_value=1000.0, value=100_000.0, step=5000.0)
-        max_days = a2.number_input("⏳ Max Days below ATH", min_value=1, value=100, step=5)
-        monthly_limit = st.number_input(
-            "🗓️ Max investment per month (all stocks together)", min_value=0.0, value=None, step=100_000.0,
-            placeholder="Default: 100 × base amount",
-            help="Buys are made in order of fewest days since ATH until this monthly total is reached.")
-        l1, l2 = st.columns(2)
-        stock_limit = l1.number_input(
-            "📊 Max investment per stock per month (optional)", min_value=0.0, value=None, step=5_000.0,
-            placeholder="Default: no limit",
-            help="Once a stock has taken this much in a calendar month, the rest of its buys wait for next month.")
-        stock_daily_limit = l2.number_input(
-            "📆 Max investment per stock per day (optional)", min_value=0.0, value=None, step=5_000.0,
-            key="stock_daily_limit", placeholder="Default: same as the monthly figure",
-            help="Most a single stock may buy on any one day; the rest of a rung waits for the following days. "
-                 "Filled in automatically from the per-stock monthly limit (you can change it) and cannot be "
-                 "higher than that limit.")
-        strict_stall = st.checkbox(
-            "Apply 'Max Days below ATH' to the first buy too", value=True,
-            help="On: no buy at all (including the first entry) while the stock is more than Max Days below its ATH. "
-                 "Off: the very first entry is always allowed; the limit only pauses later buys.")
-        show_all = st.checkbox("Show all rows (not just buys)", value=False)
-        show_charts = st.checkbox("Show charts", value=True)
-    b1, b2, b3 = st.columns(3)
-    run_btn = b1.form_submit_button("🚀 Run Backtest", type="primary")
-    dd_btn = b2.form_submit_button("📉 Drawdown Test", type="primary",
-                                   help="Backtests every 1-year window in the date range; worst Profit % first.")
-    ru_btn = b3.form_submit_button("📈 Run-up Test", type="primary",
-                                   help="Backtests every 1-year window in the date range; best Profit % first.")
+tab_run, tab_hist = st.tabs(["Backtest", "Test history"])
+
+with tab_run:
+    with st.form("backtest_form"):
+        st.markdown("<div class='ath-form-title'>⚙️ Backtest Setup</div>", unsafe_allow_html=True)
+        c1, c2 = st.columns(2)
+        symbol_input = c1.text_input("📈 Stock Name / Ticker", value="NSE:APOLLO",
+                                     placeholder="e.g. NSE:SANSERA, AAPL")
+        d1, d2 = c2.columns(2)
+        start_date = d1.date_input("📅 Start Date", value=date(2026, 1, 1),
+                                   max_value=date.today(), format="DD/MM/YYYY")
+        end_date = d2.date_input("📅 End Date", value=date.today(),
+                                 max_value=date.today(), format="DD/MM/YYYY")
+        with st.expander("🛠️ Advanced Settings (Optional)"):
+            a1, a2 = st.columns(2)
+            balance = a1.number_input("💰 Initial Balance (per stock)", min_value=1000.0, value=100_000.0, step=5000.0)
+            max_days = a2.number_input("⏳ Max Days below ATH", min_value=1, value=100, step=5)
+            monthly_limit = st.number_input(
+                "🗓️ Max investment per month (all stocks together)", min_value=0.0, value=None, step=100_000.0,
+                placeholder="Default: 100 × base amount",
+                help="Buys are made in order of fewest days since ATH until this monthly total is reached.")
+            l1, l2 = st.columns(2)
+            stock_limit = l1.number_input(
+                "📊 Max investment per stock per month (optional)", min_value=0.0, value=None, step=5_000.0,
+                placeholder="Default: no limit",
+                help="Once a stock has taken this much in a calendar month, the rest of its buys wait for next month.")
+            stock_daily_limit = l2.number_input(
+                "📆 Max investment per stock per day (optional)", min_value=0.0, value=None, step=5_000.0,
+                key="stock_daily_limit", placeholder="Default: same as the monthly figure",
+                help="Most a single stock may buy on any one day; the rest of a rung waits for the following days. "
+                     "Filled in automatically from the per-stock monthly limit (you can change it) and cannot be "
+                     "higher than that limit.")
+            day1_investment = st.number_input(
+                "🚀 Day 1 initial investment (per stock, optional)", min_value=0.0, value=None, step=5_000.0,
+                placeholder="Default: none",
+                help="Bought at the close of the first trading day of the period, separately from the ladder. "
+                     "It comes out of the Initial Balance and is not held back by any investment limit.")
+            strict_stall = st.checkbox(
+                "Apply 'Max Days below ATH' to the first buy too", value=True,
+                help="On: no buy at all (including the first entry) while the stock is more than Max Days below its ATH. "
+                     "Off: the very first entry is always allowed; the limit only pauses later buys.")
+            show_all = st.checkbox("Show all rows (not just buys)", value=False)
+            show_charts = st.checkbox("Show charts", value=True)
+        b1, b2, b3 = st.columns(3)
+        run_btn = b1.form_submit_button("🚀 Run Backtest", type="primary")
+        dd_btn = b2.form_submit_button("📉 Drawdown Test", type="primary",
+                                       help="Backtests every 1-year window in the date range; worst Profit % first.")
+        ru_btn = b3.form_submit_button("📈 Run-up Test", type="primary",
+                                       help="Backtests every 1-year window in the date range; best Profit % first.")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -236,13 +246,13 @@ def prepare(raw: str, start_date: date, end_date: date, max_days: int, strict_st
 
 
 def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
-            monthly_limit: float | None, stock_limit: float | None, daily_limit: float | None,
+            monthly_limit: float | None, stock_limit: float | None, daily_limit: float | None, day1: float | None,
             show_all: bool, show_charts: bool, strict_stall: bool = True) -> dict:
     """Validate inputs, download data, run the portfolio backtest, and return everything needed to render."""
     p = prepare(raw, start_date, end_date, max_days, strict_stall)
     end = datetime.combine(end_date, datetime.min.time())
     all_rows, summaries, run_errors, info = run_portfolio(
-        p["data"], p["symbols"], p["start"], end, balance, p["cfg"], monthly_limit, stock_limit, daily_limit)
+        p["data"], p["symbols"], p["start"], end, balance, p["cfg"], monthly_limit, stock_limit, daily_limit, day1)
     errors = p["errors"] + run_errors
     if not summaries:
         st.error("No stocks succeeded. " + " | ".join(errors))
@@ -254,7 +264,7 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
 
 def run_scan(mode: str, raw: str, start_date: date, end_date: date, balance: float, max_days: int,
              monthly_limit: float | None, stock_limit: float | None, daily_limit: float | None,
-             strict_stall: bool = True) -> dict:
+             day1: float | None, config: dict, strict_stall: bool = True) -> dict:
     """Drawdown / run-up test: backtest every 1-year window in the range and keep the top 10."""
     p = prepare(raw, start_date, end_date, max_days, strict_stall, min_one_year=True)
     if not p["data"]:
@@ -262,11 +272,12 @@ def run_scan(mode: str, raw: str, start_date: date, end_date: date, balance: flo
         st.stop()
     bar = st.progress(0.0, text="Testing 1-year windows...")
     top, tried, traded = scan_windows(
-        p["data"], p["symbols"], start_date, end_date, balance, p["cfg"], monthly_limit, stock_limit, daily_limit, mode,
+        p["data"], p["symbols"], start_date, end_date, balance, p["cfg"], monthly_limit, stock_limit, daily_limit, day1, mode,
         progress=lambda i, n: bar.progress(i / n, text=f"Testing 1-year windows... {i}/{n}"))
     bar.empty()
     return dict(kind="scan", mode=mode, raw=raw, symbols=p["symbols"], errors=p["errors"], top=top,
-                tried=tried, traded=traded, start_date=start_date, end_date=end_date)
+                tried=tried, traded=traded, start_date=start_date, end_date=end_date, config=config,
+                ts=datetime.now(IST).strftime("%d-%m-%Y %H:%M"))
 
 
 # --------------------------------------------------------------- render
@@ -346,19 +357,67 @@ def draw_investments(all_rows: list[dict], symbols: list[str], single: bool, inf
     show_table(tbl, {"Buys": "inr0", "Units": "inr0", "Invested": "inr2"}, key=f"inv_tbl_{pick}_{freq}")
 
 
+def config_dict(raw, balance, max_days, monthly_limit, stock_limit, daily_limit, day1, strict_stall) -> dict:
+    """The settings a run used, as ordered label -> text (shown on the ribbon and saved with the test)."""
+    money = lambda v, none: inr(v, 0) if v else none
+    return {
+        "Initial balance (per stock)": inr(balance, 0),
+        "Max days below ATH": str(int(max_days)),
+        "Monthly limit (all stocks)": money(monthly_limit, "default (100 × balance)"),
+        "Per stock per month": money(stock_limit, "no limit"),
+        "Per stock per day": money(daily_limit, "no limit"),
+        "Day 1 investment (per stock)": money(day1, "none"),
+        "Max days applies to first buy": "yes" if strict_stall else "no",
+        "Ladder": DEFAULT_LADDER,
+    }
+
+
+def scan_ribbon_text(mode: str, label: str, start_date, end_date, tried: int, traded: int, config: dict) -> str:
+    cfg = " | ".join(f"{k}: **{v}**" for k, v in config.items())
+    return (f"**{label}** | {'Drawdown' if mode == 'drawdown' else 'Run-up'} test | "
+            f"{start_date:%d-%m-%Y} to {end_date:%d-%m-%Y} | "
+            f"**{tried}** one-year windows tested, **{traded}** with buys\n\n"
+            f"⚙️ **Configuration:** {cfg}")
+
+
+def scan_label(raw: str, n_symbols: int) -> str:
+    return raw if n_symbols == 1 else f"{ALL_STOCKS_KEYWORD} ({n_symbols} stocks)"
+
+
+def draw_history():
+    entries = load_history()
+    if not entries:
+        st.info("No Drawdown or Run-up tests saved yet. The last 10 you run will appear here.")
+        return
+    c1, c2 = st.columns([4, 1])
+    c1.caption(f"Last {len(entries)} of 10 saved tests, newest first.")
+    if c2.button("🗑️ Clear history", key="clear_hist"):
+        clear_history()
+        st.rerun()
+    for i, e in enumerate(entries, 1):
+        down = e["mode"] == "drawdown"
+        sd, ed = e["config_dates"]
+        with st.expander(f"{i}. {'📉 Drawdown' if down else '📈 Run-up'} test | {e['label']} | "
+                         f"{sd} to {ed} | run on {e['ts']}", expanded=(i == 1)):
+            if e["top"].empty:
+                st.warning(f"No window had a buy ({e['tried']} windows tested).")
+                continue
+            st.success(scan_ribbon_text(e["mode"], e["label"], pd.to_datetime(sd, format="%d-%m-%Y"),
+                                        pd.to_datetime(ed, format="%d-%m-%Y"), e["tried"], e["traded"], e["config"]))
+            show_table(e["top"], SCAN_FORMATS, SCAN_COLORED, f"hist_{e['id']}", sort_col="P&L %", ascending=down)
+
+
 def render_scan(res: dict):
     if res["errors"]:
         st.warning("Skipped: " + " ; ".join(res["errors"]))
     down = res["mode"] == "drawdown"
-    single = len(res["symbols"]) == 1
-    label = res["raw"] if single else f"{ALL_STOCKS_KEYWORD} ({len(res['symbols'])} stocks)"
+    label = scan_label(res["raw"], len(res["symbols"]))
     top = res["top"]
     if top.empty:
         st.warning(f"**{label}**: none of the {res['tried']} one-year windows had a buy, so there is nothing to rank.")
         return
-    st.success(f"**{label}** | {'Drawdown' if down else 'Run-up'} test | "
-               f"{res['start_date']:%d-%m-%Y} to {res['end_date']:%d-%m-%Y} | "
-               f"**{res['tried']}** one-year windows tested, **{res['traded']}** with buys")
+    st.success(scan_ribbon_text(res["mode"], label, res["start_date"], res["end_date"], res["tried"],
+                                res["traded"], res["config"]))
     banner(f"Top {len(top)} one-year windows: " + ("worst Profit % first" if down else "best Profit % first"))
     excel_button({"Drawdown test" if down else "Run-up test": top}, f"{res['raw']}_{res['mode']}_test",
                  f"xl_scan_{res['mode']}")
@@ -484,7 +543,10 @@ BUSY_OVERLAY = """
 
 # Results live in session_state so sorting (a widget outside the form) doesn't wipe them.
 busy = st.empty()
+with tab_hist:
+    draw_history()
 try:
+  with tab_run:
     if run_btn or dd_btn or ru_btn:
         month_cap = float(stock_limit) if stock_limit else None
         day_cap = float(stock_daily_limit) if stock_daily_limit else None
@@ -500,19 +562,33 @@ try:
             st.error("Max investment per stock per day cannot be more than Max investment per stock per month "
                      f"({inr(day_cap, 0)} > {inr(month_cap, 0)}).")
             st.stop()
+        day1 = float(day1_investment) if day1_investment else None
+        if day1 and day1 > balance:
+            st.session_state.pop("_rerun_for_daily", None)
+            st.error(f"Day 1 initial investment ({inr(day1, 0)}) cannot be more than the Initial Balance "
+                     f"({inr(balance, 0)}).")
+            st.stop()
         busy.markdown(BUSY_OVERLAY, unsafe_allow_html=True)
         st.session_state.pop("result", None)          # a failed run must not leave the old result on screen
-        common = (symbol_input.strip().upper(), start_date, end_date, float(balance), int(max_days),
-                  float(monthly_limit) if monthly_limit else None, month_cap, day_cap)
+        raw_symbol = symbol_input.strip().upper()
+        common = (raw_symbol, start_date, end_date, float(balance), int(max_days),
+                  float(monthly_limit) if monthly_limit else None, month_cap, day_cap, day1)
         if run_btn:
             st.session_state["result"] = run_all(*common, bool(show_all), bool(show_charts),
                                                  strict_stall=bool(strict_stall))
         else:
-            st.session_state["result"] = run_scan("drawdown" if dd_btn else "runup", *common,
-                                                  strict_stall=bool(strict_stall))
+            cfg_used = config_dict(raw_symbol, balance, max_days, monthly_limit, month_cap, day_cap, day1,
+                                   strict_stall)
+            res = run_scan("drawdown" if dd_btn else "runup", *common, config=cfg_used,
+                           strict_stall=bool(strict_stall))
+            st.session_state["result"] = res
+            add_entry(dict(ts=res["ts"], mode=res["mode"], label=scan_label(res["raw"], len(res["symbols"])),
+                           config=res["config"], config_dates=[f"{start_date:%d-%m-%Y}", f"{end_date:%d-%m-%Y}"],
+                           tried=res["tried"], traded=res["traded"], top=res["top"]))
+            st.session_state["_rerun_for_daily"] = True   # redraw so the new test shows in the history tab
     if "result" in st.session_state:
         render(st.session_state["result"])
     if st.session_state.pop("_rerun_for_daily", False):
-        st.rerun()                                    # redraw the form so the auto-filled daily limit shows
+        st.rerun()                                    # redraw the form / history with the latest values
 finally:
     busy.empty()                                      # also clears the overlay if the run stops on an error
