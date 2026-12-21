@@ -24,11 +24,11 @@ _CHECKS = {
     "ladder.charts": ["investment_figure", "pie_figure", "price_figure"],
     "ladder.metrics": ["xirr"],
     "ladder.symbols": ["load_symbols"],
-    "ladder.rolling": ["scan_windows", "one_year_fits", "window_end"],
+    "ladder.rolling": ["scan_both", "one_year_fits", "window_end"],
     "ladder.history": ["add_entry", "clear_history", "load_history"],
 }
 _PARAMS = {   # (module, function) -> parameters it must accept; catches a half-updated deployment
-    ("ladder.rolling", "scan_windows"): ["daily_limit", "day1"],
+    ("ladder.rolling", "scan_both"): ["daily_limit", "day1"],
     ("ladder.backtest", "run_portfolio"): ["stock_daily_limit", "day1_investment"],
 }
 _problems = []
@@ -72,7 +72,7 @@ from ladder.data import IST, fetch_bars, market_is_open, price_freshness_key
 from ladder.metrics import xirr
 from ladder.symbols import load_symbols
 from ladder.history import add_entry, clear_history, load_history
-from ladder.rolling import one_year_fits, scan_windows, window_end
+from ladder.rolling import one_year_fits, scan_both, window_end
 from ladder.grid import show_table
 from ladder.tables import (
     CONCENTRATION, SUMMARY_COLORED, SUMMARY_FORMATS, TRADE_COLORED, TRADE_FORMATS,
@@ -184,12 +184,11 @@ with tab_run:
                      "Off: the very first entry is always allowed; the limit only pauses later buys.")
             show_all = st.checkbox("Show all rows (not just buys)", value=False)
             show_charts = st.checkbox("Show charts", value=True)
-        b1, b2, b3 = st.columns(3)
+        b1, b2 = st.columns(2)
         run_btn = b1.form_submit_button("🚀 Run Backtest", type="primary")
-        dd_btn = b2.form_submit_button("📉 Drawdown Test", type="primary",
-                                       help="Backtests every 1-year window in the date range; worst Profit % first.")
-        ru_btn = b3.form_submit_button("📈 Run-up Test", type="primary",
-                                       help="Backtests every 1-year window in the date range; best Profit % first.")
+        test_btn = b2.form_submit_button("📊 Drawdown & Run-up Test", type="primary",
+                                         help="Backtests every 1-year window in the date range once, then shows "
+                                              "the worst (drawdown) and best (run-up) windows by Profit %.")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -276,23 +275,23 @@ def run_all(raw: str, start_date: date, end_date: date, balance: float, max_days
                 all_rows=all_rows, errors=errors, show_all=show_all, show_charts=show_charts, portfolio=info)
 
 
-def run_scan(mode: str, raw: str, start_date: date, end_date: date, balance: float, max_days: int,
+def run_scan(raw: str, start_date: date, end_date: date, balance: float, max_days: int,
              monthly_limit: float | None, stock_limit: float | None, daily_limit: float | None,
              day1: float | None, config: dict, strict_stall: bool = True) -> dict:
-    """Drawdown / run-up test: backtest every 1-year window in the range and keep the top 10."""
+    """Drawdown + run-up test: backtest every 1-year window in the range once and keep the top 10 of each."""
     p = prepare(raw, start_date, end_date, max_days, strict_stall, min_one_year=True)
     if not p["data"]:
         st.error("No stocks succeeded. " + " | ".join(p["errors"]))
         st.stop()
     bar = st.progress(0.0, text="Testing 1-year windows...")
-    top, tried, traded = scan_windows(
+    top_down, top_up, tried, traded = scan_both(
         p["data"], p["symbols"], start_date, end_date, balance, p["cfg"], monthly_limit, stock_limit,
-        daily_limit=daily_limit, day1=day1, mode=mode,
+        daily_limit=daily_limit, day1=day1,
         progress=lambda i, n: bar.progress(i / n, text=f"Testing 1-year windows... {i}/{n}"))
     bar.empty()
-    return dict(kind="scan", mode=mode, raw=raw, symbols=p["symbols"], errors=p["errors"], top=top,
-                tried=tried, traded=traded, start_date=start_date, end_date=end_date, config=config,
-                ts=datetime.now(IST).strftime("%d-%m-%Y %H:%M"))
+    return dict(kind="scan", mode="both", raw=raw, symbols=p["symbols"], errors=p["errors"], top_down=top_down,
+                top_up=top_up, tried=tried, traded=traded, start_date=start_date, end_date=end_date,
+                config=config, ts=datetime.now(IST).strftime("%d-%m-%Y %H:%M"))
 
 
 # --------------------------------------------------------------- render
@@ -389,7 +388,8 @@ def config_dict(raw, balance, max_days, monthly_limit, stock_limit, daily_limit,
 
 def scan_ribbon_text(mode: str, label: str, start_date, end_date, tried: int, traded: int, config: dict) -> str:
     cfg = " | ".join(f"{k}: **{v}**" for k, v in config.items())
-    return (f"**{label}** | {'Drawdown' if mode == 'drawdown' else 'Run-up'} test | "
+    name = {"drawdown": "Drawdown", "runup": "Run-up"}.get(mode, "Drawdown & Run-up")
+    return (f"**{label}** | {name} test | "
             f"{start_date:%d-%m-%Y} to {end_date:%d-%m-%Y} | "
             f"**{tried}** one-year windows tested, **{traded}** with buys\n\n"
             f"⚙️ **Configuration:** {cfg}")
@@ -410,33 +410,41 @@ def draw_history():
         clear_history()
         st.rerun()
     for i, e in enumerate(entries, 1):
-        down = e["mode"] == "drawdown"
+        kind = {"drawdown": "📉 Drawdown", "runup": "📈 Run-up"}.get(e["mode"], "📊 Drawdown & Run-up")
         sd, ed = e["config_dates"]
-        with st.expander(f"{i}. {'📉 Drawdown' if down else '📈 Run-up'} test | {e['label']} | "
-                         f"{sd} to {ed} | run on {e['ts']}", expanded=(i == 1)):
-            if e["top"].empty:
+        with st.expander(f"{i}. {kind} test | {e['label']} | {sd} to {ed} | run on {e['ts']}", expanded=(i == 1)):
+            if e["traded"] == 0:
                 st.warning(f"No window had a buy ({e['tried']} windows tested).")
                 continue
             st.success(scan_ribbon_text(e["mode"], e["label"], pd.to_datetime(sd, format="%d-%m-%Y"),
                                         pd.to_datetime(ed, format="%d-%m-%Y"), e["tried"], e["traded"], e["config"]))
-            show_table(e["top"], SCAN_FORMATS, SCAN_COLORED, f"hist_{e['id']}", sort_col="P&L %", ascending=down)
+            if "top" in e:                                  # test saved by an older, single-mode version
+                tables = [("down" if e["mode"] == "drawdown" else "up", e["top"])]
+            else:
+                tables = [("down", e["top_down"]), ("up", e["top_up"])]
+            for side, tbl in tables:
+                scan_section(tbl, side == "down", f"hist_{e['id']}_{side}")
+
+
+def scan_section(top: pd.DataFrame, down: bool, key: str):
+    banner(f"📉 Drawdown: top {len(top)} one-year windows, worst Profit % first" if down
+           else f"📈 Run-up: top {len(top)} one-year windows, best Profit % first")
+    show_table(top, SCAN_FORMATS, SCAN_COLORED, key, sort_col="P&L %", ascending=down)
 
 
 def render_scan(res: dict):
     if res["errors"]:
         st.warning("Skipped: " + " ; ".join(res["errors"]))
-    down = res["mode"] == "drawdown"
     label = scan_label(res["raw"], len(res["symbols"]))
-    top = res["top"]
-    if top.empty:
+    if res["traded"] == 0:
         st.warning(f"**{label}**: none of the {res['tried']} one-year windows had a buy, so there is nothing to rank.")
         return
     st.success(scan_ribbon_text(res["mode"], label, res["start_date"], res["end_date"], res["tried"],
                                 res["traded"], res["config"]))
-    banner(f"Top {len(top)} one-year windows: " + ("worst Profit % first" if down else "best Profit % first"))
-    excel_button({"Drawdown test" if down else "Run-up test": top}, f"{res['raw']}_{res['mode']}_test",
-                 f"xl_scan_{res['mode']}")
-    show_table(top, SCAN_FORMATS, SCAN_COLORED, f"scan_{res['mode']}", sort_col="P&L %", ascending=down)
+    excel_button({"Drawdown test": res["top_down"], "Run-up test": res["top_up"]},
+                 f"{res['raw']}_drawdown_runup_test", "xl_scan")
+    scan_section(res["top_down"], True, "scan_down")
+    scan_section(res["top_up"], False, "scan_up")
     st.caption("Each window starts on a different calendar day and lasts exactly one year "
                "(e.g. 01-01-2020 to 31-12-2020, then 02-01-2020 to 01-01-2021, ...). "
                "Profit % is on the amount invested within that window; windows with no buys are ignored. "
@@ -562,7 +570,7 @@ with tab_hist:
     draw_history()
 try:
   with tab_run:
-    if run_btn or dd_btn or ru_btn:
+    if run_btn or test_btn:
         month_cap = float(stock_limit) if stock_limit else None
         day_cap = float(stock_daily_limit) if stock_daily_limit else None
         if day_cap is None or day_cap == st.session_state.get("_daily_auto"):
@@ -594,12 +602,12 @@ try:
         else:
             cfg_used = config_dict(raw_symbol, balance, max_days, monthly_limit, month_cap, day_cap, day1,
                                    strict_stall)
-            res = run_scan("drawdown" if dd_btn else "runup", *common, config=cfg_used,
+            res = run_scan(*common, config=cfg_used,
                            strict_stall=bool(strict_stall))
             st.session_state["result"] = res
             add_entry(dict(ts=res["ts"], mode=res["mode"], label=scan_label(res["raw"], len(res["symbols"])),
                            config=res["config"], config_dates=[f"{start_date:%d-%m-%Y}", f"{end_date:%d-%m-%Y}"],
-                           tried=res["tried"], traded=res["traded"], top=res["top"]))
+                           tried=res["tried"], traded=res["traded"], top_down=res["top_down"], top_up=res["top_up"]))
             st.session_state["_rerun_for_daily"] = True   # redraw so the new test shows in the history tab
     if "result" in st.session_state:
         render(st.session_state["result"])
