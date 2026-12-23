@@ -12,6 +12,7 @@ from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ct
 # Guarded import: if a file in the deployed `ladder/` folder is out of date, say exactly which one and what is
 # missing (Streamlit otherwise redacts the message).
 import importlib
+import sys
 import traceback
 
 _CHECKS = {
@@ -23,7 +24,7 @@ _CHECKS = {
     "ladder.backtest": ["Summary", "run_portfolio"],
     "ladder.charts": ["investment_figure", "pie_figure", "price_figure"],
     "ladder.metrics": ["xirr"],
-    "ladder.symbols": ["load_symbols"],
+    "ladder.symbols": ["load_symbols", "SYMBOLS_VERSION"],
     "ladder.rolling": ["scan_both", "one_year_fits", "window_end"],
     "ladder.history": ["add_entry", "clear_history", "load_history"],
 }
@@ -31,6 +32,12 @@ _PARAMS = {   # (module, function) -> parameters it must accept; catches a half-
     ("ladder.rolling", "scan_both"): ["daily_limit", "day1", "day1_total"],
     ("ladder.backtest", "run_portfolio"): ["stock_daily_limit", "day1_investment", "day1_total"],
 }
+# An old ladder.symbols left in memory (or on disk) sends 'BOM:XYZ' to Yahoo as 'XYZ' instead of 'XYZ.BO'.
+# Other modules hold their own reference to its functions, so drop every ladder module and re-import.
+if "ladder.symbols" in sys.modules and getattr(sys.modules["ladder.symbols"], "SYMBOLS_VERSION", 0) < 2:
+    for _name in [n for n in sys.modules if n == "ladder" or n.startswith("ladder.")]:
+        del sys.modules[_name]
+    st.cache_data.clear()
 _problems = []
 for _mod, _names in _CHECKS.items():
     try:
