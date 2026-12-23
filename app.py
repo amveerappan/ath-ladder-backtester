@@ -224,9 +224,6 @@ def prepare(raw: str, start_date: date, end_date: date, max_days: int, strict_st
     if not raw:
         st.error("Please enter a ticker (e.g. NSE:APOLLO).")
         st.stop()
-    if raw.replace(" ", "").startswith("BOM:"):
-        st.error("BOM: code isn't supported.")
-        st.stop()
     if end_date < start_date:
         st.error("End date cannot be before the start date.")
         st.stop()
