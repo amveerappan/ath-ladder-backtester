@@ -19,8 +19,10 @@ def yahoo_candidates(symbol: str) -> list[str]:
             out.append(f"{code.split('-')[0]}.NS")
         return out
 
-    if exch in ("BSE", "BOM"):
-        return [f"{code}.BO"] if code.isdigit() else [f"{code}.BO", f"{code}.NS"]
+    if exch in ("BOM", "BSE"):
+        # BOM is the user's label for the BSE exchange. Yahoo uses .BO
+        # for both numeric BSE scrip codes and company-symbol tickers.
+        return [f"{code}.BO"]
 
     return [code]  # global ticker (AAPL, MSFT, ...)
 
