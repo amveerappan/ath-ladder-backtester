@@ -45,7 +45,7 @@ def _history(yahoo_symbol: str, start: str | None, auto_adjust: bool, retries: i
             df = yf.Ticker(yahoo_symbol).history(
                 auto_adjust=auto_adjust,
                 actions=True,
-                repair=True,
+                repair=attempt == 0,     # retry without repair if the repaired download fails
                 **span,
             )
             if df is not None and not df.empty:

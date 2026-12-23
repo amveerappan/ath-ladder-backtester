@@ -1,6 +1,8 @@
 """Convert user tickers (NSE:APOLLO, BOM:540879, AAPL ...) into Yahoo Finance symbols."""
 from pathlib import Path
 
+SYMBOLS_VERSION = 2   # app.py uses this to spot an old copy of this file
+
 
 def yahoo_candidates(symbol: str) -> list[str]:
     """Ordered list of Yahoo symbols to try for a user-entered ticker."""
